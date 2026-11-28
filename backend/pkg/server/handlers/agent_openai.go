@@ -12,6 +12,7 @@ import (
 	"net/url"
 	"sort"
 	"strings"
+	"sync"
 )
 
 // The agent loop keeps its conversation in Anthropic Messages shape (text,
@@ -118,15 +119,20 @@ func openAITools(tools []map[string]any) []map[string]any {
 	return out
 }
 
-func openAIProxyRequest(ctx context.Context, cfg agentConfig, messages []agentMessage, tools []map[string]any, stream bool) (*http.Request, error) {
-	return openAIRequest(ctx, cfg, agentSystemPrompt, agentMaxTokens, messages, tools, stream)
+func openAIRequest(ctx context.Context, cfg agentConfig, system string, maxTokens int, messages []agentMessage, tools []map[string]any, stream bool) (*http.Request, error) {
+	return openAIRequestWith(ctx, cfg, agentRequestOptions{System: system, MaxTokens: maxTokens}, messages, tools, stream)
 }
 
-func openAIRequest(ctx context.Context, cfg agentConfig, system string, maxTokens int, messages []agentMessage, tools []map[string]any, stream bool) (*http.Request, error) {
-	converted, err := openAIMessages(system, messages)
+// agentStreamOptionsRejected remembers, per endpoint, a server that answered
+// 400 to stream_options, so later requests leave it out.
+var agentStreamOptionsRejected sync.Map
+
+func openAIRequestWith(ctx context.Context, cfg agentConfig, opts agentRequestOptions, messages []agentMessage, tools []map[string]any, stream bool) (*http.Request, error) {
+	converted, err := openAIMessages(opts.System, messages)
 	if err != nil {
 		return nil, err
 	}
+	maxTokens := opts.MaxTokens
 	payload := map[string]any{"model": cfg.Model, "messages": converted}
 	// OpenAI's own API takes max_completion_tokens (its reasoning models
 	// reject max_tokens); Ollama, vLLM, LiteLLM and most gateways read
@@ -136,11 +142,23 @@ func openAIRequest(ctx context.Context, cfg agentConfig, system string, maxToken
 	} else {
 		payload["max_tokens"] = maxTokens
 	}
-	if len(tools) > 0 {
+	// A text-only call leaves the tools out: local servers accept a history
+	// with tool calls and no tools, and a small model then cannot call one.
+	if len(tools) > 0 && !opts.NoTools {
 		payload["tools"] = openAITools(tools)
 	}
 	if stream {
 		payload["stream"] = true
+		if opts.StreamUsage {
+			if _, rejected := agentStreamOptionsRejected.Load(cfg.URL); !rejected {
+				payload["stream_options"] = map[string]any{"include_usage": true}
+			}
+		}
+	}
+	if agentReasoningOff(cfg) {
+		// Ollama, vLLM and OpenAI all read reasoning_effort; "none" skips
+		// the model's thinking phase.
+		payload["reasoning_effort"] = "none"
 	}
 	data, err := json.Marshal(payload)
 	if err != nil {
@@ -159,8 +177,12 @@ func openAIRequest(ctx context.Context, cfg agentConfig, system string, maxToken
 }
 
 // openAIStopReason maps a Chat Completions finish_reason to the Anthropic
-// stop_reason the loop checks.
+// stop_reason the loop checks. "length" stays max_tokens even with tool
+// calls, so the loop knows the last call may be cut off.
 func openAIStopReason(finish string, hasTools bool) string {
+	if finish == "length" {
+		return "max_tokens"
+	}
 	if hasTools {
 		return "tool_use"
 	}
@@ -175,33 +197,43 @@ func openAIStopReason(finish string, hasTools bool) string {
 	return finish
 }
 
+// agentNamelessTool is the name recorded for a call that came without one,
+// so the replayed history stays valid; it is never advertised.
+const agentNamelessTool = "unnamed_tool_call"
+
 // openAIBlocks builds the Anthropic-shape content for one reply: the text
 // first, then one tool_use block per call. Calls without an id (some local
 // servers omit it) get a generated one, since tool results refer to it.
-func openAIBlocks(text string, calls []openAIToolCall) ([]json.RawMessage, error) {
-	var out []json.RawMessage
+// Malformed arguments are repaired when possible; a call that stays
+// unusable keeps an empty input and is listed in reply.Invalid, so the
+// loop answers it with an error the model can correct instead of failing.
+func openAIBlocks(reply *proxyReply, text string, calls []openAIToolCall) {
 	if text != "" {
 		encoded, _ := json.Marshal(map[string]any{"type": "text", "text": text})
-		out = append(out, encoded)
+		reply.Content = append(reply.Content, encoded)
 	}
 	for i, call := range calls {
-		if call.Function.Name == "" {
-			return nil, errors.New("proxy returned malformed tool call")
-		}
-		input := map[string]any{}
-		if raw := strings.TrimSpace(call.Function.Arguments); raw != "" {
-			if err := json.Unmarshal([]byte(raw), &input); err != nil {
-				return nil, errors.New("proxy returned malformed tool input")
-			}
-		}
 		id := call.ID
 		if id == "" {
 			id = fmt.Sprintf("call_%d", i)
 		}
-		encoded, _ := json.Marshal(map[string]any{"type": "tool_use", "id": id, "name": call.Function.Name, "input": input})
-		out = append(out, encoded)
+		name := strings.TrimSpace(call.Function.Name)
+		input, repaired, err := agentRepairArgs(call.Function.Arguments)
+		switch {
+		case name == "":
+			name = agentNamelessTool
+			reply.markInvalid(id, "the tool call had no tool name")
+		case err != nil:
+			reply.markInvalid(id, fmt.Sprintf("the arguments were not a valid JSON object (%v)", err))
+		case repaired:
+			reply.Repaired = append(reply.Repaired, name)
+		}
+		if input == nil {
+			input = map[string]any{}
+		}
+		encoded, _ := json.Marshal(map[string]any{"type": "tool_use", "id": id, "name": name, "input": input})
+		reply.Content = append(reply.Content, encoded)
 	}
-	return out, nil
 }
 
 func openAIErrorText(raw json.RawMessage) string {
@@ -214,16 +246,25 @@ func openAIErrorText(raw json.RawMessage) string {
 	return strings.TrimSpace(string(raw))
 }
 
+// openAIUsage is the token count of a Chat Completions reply.
+type openAIUsage struct {
+	PromptTokens     int `json:"prompt_tokens"`
+	CompletionTokens int `json:"completion_tokens"`
+}
+
 func parseOpenAIReply(data []byte) (proxyReply, error) {
 	var out proxyReply
 	var resp struct {
 		Choices []struct {
 			Message struct {
-				Content   *string          `json:"content"`
-				ToolCalls []openAIToolCall `json:"tool_calls"`
+				Content          *string          `json:"content"`
+				Reasoning        string           `json:"reasoning"`
+				ReasoningContent string           `json:"reasoning_content"`
+				ToolCalls        []openAIToolCall `json:"tool_calls"`
 			} `json:"message"`
 			FinishReason string `json:"finish_reason"`
 		} `json:"choices"`
+		Usage *openAIUsage    `json:"usage"`
 		Error json.RawMessage `json:"error"`
 	}
 	if err := json.Unmarshal(data, &resp); err != nil {
@@ -240,21 +281,37 @@ func parseOpenAIReply(data []byte) (proxyReply, error) {
 	if choice.Message.Content != nil {
 		text = *choice.Message.Content
 	}
-	blocks, err := openAIBlocks(text, choice.Message.ToolCalls)
-	if err != nil {
-		return out, err
-	}
-	out.Content = blocks
+	// Reasoning is shown as thinking and never stored in the answer or
+	// replayed: Chat Completions has no field to send it back in.
+	text, thinking := agentStripThink(text)
+	out.Thinking = choice.Message.Reasoning + choice.Message.ReasoningContent + thinking
+	openAIBlocks(&out, text, choice.Message.ToolCalls)
+	out.Finish = choice.FinishReason
 	out.StopReason = openAIStopReason(choice.FinishReason, len(choice.Message.ToolCalls) > 0)
+	if resp.Usage != nil {
+		out.Usage = agentUsage{InputTokens: resp.Usage.PromptTokens, OutputTokens: resp.Usage.CompletionTokens}
+	}
 	return out, nil
 }
 
 // readOpenAIStream reads a Chat Completions stream, forwards text deltas to
-// onText and reassembles the reply. Tool call fragments arrive keyed by
-// index: the first carries the id and name, later ones append arguments.
-func readOpenAIStream(body io.Reader, onText func(string)) (proxyReply, error) {
+// onText and reasoning to onThinking, and reassembles the reply. Tool call
+// fragments arrive keyed by index: the first carries the id and name, later
+// ones append arguments. Reasoning arrives as delta.reasoning,
+// delta.reasoning_content or inline <think> tags in the content.
+func readOpenAIStream(body io.Reader, onText, onThinking func(string)) (proxyReply, error) {
 	var out proxyReply
 	var text strings.Builder
+	var think agentThinkSplitter
+	forward := func(visible, thinking string) {
+		if thinking != "" {
+			onThinking(thinking)
+		}
+		if visible != "" {
+			text.WriteString(visible)
+			onText(visible)
+		}
+	}
 	calls := map[int]*openAIToolCall{}
 	finish := ""
 	done := false
@@ -282,8 +339,10 @@ func readOpenAIStream(body io.Reader, onText func(string)) (proxyReply, error) {
 		var chunk struct {
 			Choices []struct {
 				Delta struct {
-					Content   *string `json:"content"`
-					ToolCalls []struct {
+					Content          *string `json:"content"`
+					Reasoning        string  `json:"reasoning"`
+					ReasoningContent string  `json:"reasoning_content"`
+					ToolCalls        []struct {
 						Index    *int   `json:"index"`
 						ID       string `json:"id"`
 						Function struct {
@@ -294,6 +353,7 @@ func readOpenAIStream(body io.Reader, onText func(string)) (proxyReply, error) {
 				} `json:"delta"`
 				FinishReason *string `json:"finish_reason"`
 			} `json:"choices"`
+			Usage *openAIUsage    `json:"usage"`
 			Error json.RawMessage `json:"error"`
 		}
 		if err := json.Unmarshal([]byte(data), &chunk); err != nil {
@@ -302,10 +362,15 @@ func readOpenAIStream(body io.Reader, onText func(string)) (proxyReply, error) {
 		if len(chunk.Error) > 0 && string(chunk.Error) != "null" {
 			return out, fmt.Errorf("proxy stream error: %s", openAIErrorText(chunk.Error))
 		}
+		if chunk.Usage != nil {
+			out.Usage = agentUsage{InputTokens: chunk.Usage.PromptTokens, OutputTokens: chunk.Usage.CompletionTokens}
+		}
 		for _, choice := range chunk.Choices {
+			if r := choice.Delta.Reasoning + choice.Delta.ReasoningContent; r != "" {
+				onThinking(r)
+			}
 			if c := choice.Delta.Content; c != nil && *c != "" {
-				text.WriteString(*c)
-				onText(*c)
+				forward(think.Feed(*c))
 			}
 			for _, tc := range choice.Delta.ToolCalls {
 				index := len(calls)
@@ -335,10 +400,21 @@ func readOpenAIStream(body io.Reader, onText func(string)) (proxyReply, error) {
 		}
 	}
 	if err := scanner.Err(); err != nil {
-		return out, err
+		return out, &agentNetError{err}
 	}
 	if !done && finish == "" {
-		return out, errors.New("proxy stream ended before the message completed")
+		return out, &agentNetError{errors.New("proxy stream ended before the message completed")}
+	}
+	forward(think.Flush())
+	// A template that opens the reasoning block in the prompt streams only
+	// its closing tag. What was already shown cannot be taken back, but the
+	// stored reply (the final answer and the replayed history) is cleaned,
+	// as the non-streamed path does.
+	visible, lone := agentLoneThinkClose(text.String())
+	if lone != "" {
+		onThinking(lone)
+		text.Reset()
+		text.WriteString(visible)
 	}
 	indexes := make([]int, 0, len(calls))
 	for i := range calls {
@@ -349,11 +425,15 @@ func readOpenAIStream(body io.Reader, onText func(string)) (proxyReply, error) {
 	for _, i := range indexes {
 		ordered = append(ordered, *calls[i])
 	}
-	blocks, err := openAIBlocks(text.String(), ordered)
-	if err != nil {
-		return out, err
-	}
-	out.Content = blocks
+	openAIBlocks(&out, text.String(), ordered)
+	out.Finish = finish
 	out.StopReason = openAIStopReason(finish, len(ordered) > 0)
 	return out, nil
+}
+
+// agentReasoningOff reports whether requests should ask the model to skip
+// its thinking phase. A small thinking model spends most of a turn there
+// (measured on LFM3 1.7B: about 17 of 20 s before a 140-word answer).
+func agentReasoningOff(cfg agentConfig) bool {
+	return cfg.Reasoning == agentReasoningOffValue
 }

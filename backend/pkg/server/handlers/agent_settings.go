@@ -9,6 +9,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"unicode"
@@ -64,6 +65,12 @@ type agentSavedSettings struct {
 	// sent only while the endpoint has that host, so changing the URL
 	// later cannot send it to another server.
 	APIKeyHost string `json:"api_key_host,omitempty"`
+	// Profile sizes the prompt and tool block: "auto" (empty), "full" or
+	// "compact". ContextTokens is the model's context window; 0 means
+	// detect it (local Ollama) or treat it as unknown.
+	Profile       string `json:"profile,omitempty"`
+	Reasoning     string `json:"reasoning,omitempty"`
+	ContextTokens int    `json:"context_tokens,omitempty"`
 }
 
 // agentConfig is the format, endpoint, model and key one agent request uses,
@@ -74,7 +81,18 @@ type agentConfig struct {
 	URL, URLSource           string
 	Model, ModelSource       string
 	Key, KeySource           string
+	// Profile is the configured profile (auto, full or compact), not yet
+	// resolved against the context window.
+	Profile, ProfileSource string
+	// Reasoning is "off" to ask the model to skip its thinking phase, or
+	// "default" to leave the model's own setting alone.
+	Reasoning, ReasoningSource string
+	ContextTokens              int
+	ContextSource              string
 }
+
+// agentMaxContextTokens bounds the context window setting.
+const agentMaxContextTokens = 10_000_000
 
 var agentSettingsMu sync.Mutex
 
@@ -159,6 +177,24 @@ func resolveAgentConfig(saved agentSavedSettings) agentConfig {
 		c.Model, c.ModelSource = v, "env"
 	} else if saved.Model != "" {
 		c.Model, c.ModelSource = saved.Model, "saved"
+	}
+	c.Reasoning, c.ReasoningSource = agentReasoningDefault, "default"
+	if v := strings.ToLower(strings.TrimSpace(os.Getenv("LOGSONIC_AGENT_REASONING"))); validAgentReasoning(v) {
+		c.Reasoning, c.ReasoningSource = v, "env"
+	} else if validAgentReasoning(saved.Reasoning) {
+		c.Reasoning, c.ReasoningSource = saved.Reasoning, "saved"
+	}
+	c.Profile, c.ProfileSource = agentProfileAuto, "default"
+	if v := strings.ToLower(strings.TrimSpace(os.Getenv("LOGSONIC_AGENT_PROFILE"))); validAgentProfile(v) {
+		c.Profile, c.ProfileSource = v, "env"
+	} else if validAgentProfile(saved.Profile) {
+		c.Profile, c.ProfileSource = saved.Profile, "saved"
+	}
+	c.ContextSource = "default"
+	if n, err := strconv.Atoi(strings.TrimSpace(os.Getenv("LOGSONIC_AGENT_CONTEXT"))); err == nil && n > 0 && n <= agentMaxContextTokens {
+		c.ContextTokens, c.ContextSource = n, "env"
+	} else if saved.ContextTokens > 0 && saved.ContextTokens <= agentMaxContextTokens {
+		c.ContextTokens, c.ContextSource = saved.ContextTokens, "saved"
 	}
 	u, _ := url.Parse(c.URL)
 	switch {
@@ -262,6 +298,12 @@ func agentSettingsResponse(storageDir string, mcpPath string, reveal bool) map[s
 		"openai_api_key_env":    os.Getenv("OPENAI_API_KEY") != "",
 		"mcp_config":            mcpPath,
 		"mcp_config_in_storage": mcpPath != "" && filepath.Dir(mcpPath) == filepath.Clean(storageDir),
+		"profile":               c.Profile,
+		"profile_source":        c.ProfileSource,
+		"reasoning":             c.Reasoning,
+		"reasoning_source":      c.ReasoningSource,
+		"context_tokens":        c.ContextTokens,
+		"context_source":        c.ContextSource,
 	}
 	if loadErr != nil {
 		out["error"] = loadErr.Error()
@@ -296,6 +338,11 @@ type agentSettingsUpdate struct {
 	// nil keeps the saved key; a value replaces it.
 	APIKey      *string `json:"api_key"`
 	ClearAPIKey bool    `json:"clear_api_key"`
+	// nil keeps the saved value; "" or "auto" and 0 go back to the default.
+	Profile       *string `json:"profile"`
+	ContextTokens *int    `json:"context_tokens"`
+	// "off" asks the model to skip its thinking phase; "" or "default" leaves it alone.
+	Reasoning *string `json:"reasoning"`
 }
 
 func validAgentText(s string, max int) bool {
@@ -363,6 +410,35 @@ func (h *Services) HandleUpdateAgentSettings(w http.ResponseWriter, r *http.Requ
 		}
 		saved.Model = v
 	}
+	if req.Profile != nil {
+		v := strings.ToLower(strings.TrimSpace(*req.Profile))
+		if v != "" && !validAgentProfile(v) {
+			writeAgentError(w, http.StatusBadRequest, "profile must be auto, full or compact", nil)
+			return
+		}
+		if v == agentProfileAuto {
+			v = ""
+		}
+		saved.Profile = v
+	}
+	if req.Reasoning != nil {
+		v := strings.ToLower(strings.TrimSpace(*req.Reasoning))
+		if v != "" && !validAgentReasoning(v) {
+			writeAgentError(w, http.StatusBadRequest, "reasoning must be default or off", nil)
+			return
+		}
+		if v == agentReasoningDefault {
+			v = ""
+		}
+		saved.Reasoning = v
+	}
+	if req.ContextTokens != nil {
+		if n := *req.ContextTokens; n < 0 || n > agentMaxContextTokens {
+			writeAgentError(w, http.StatusBadRequest, fmt.Sprintf("context_tokens must be 0 (detect) to %d", agentMaxContextTokens), nil)
+			return
+		}
+		saved.ContextTokens = *req.ContextTokens
+	}
 	if req.ClearAPIKey {
 		saved.APIKey, saved.APIKeyHost = "", ""
 	}
@@ -387,4 +463,13 @@ func (h *Services) HandleUpdateAgentSettings(w http.ResponseWriter, r *http.Requ
 	}
 	w.Header().Set("Cache-Control", "no-store")
 	json.NewEncoder(w).Encode(agentSettingsResponse(h.StoragePath, h.agentMCPPath(), agentSameOrigin(r)))
+}
+
+const (
+	agentReasoningDefault  = "default"
+	agentReasoningOffValue = "off"
+)
+
+func validAgentReasoning(v string) bool {
+	return v == agentReasoningDefault || v == agentReasoningOffValue
 }

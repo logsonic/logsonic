@@ -2,6 +2,7 @@ package handlers
 
 import (
 	"context"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -49,24 +50,33 @@ func TestAgentLogPatternsFindsNeedle(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	got := out.(map[string]any)
-	if got["scanned"] != 3001 || got["truncated"] != false || got["distinct_patterns"] != 2 {
+	got := toolMap(t, out)
+	if got["scanned"] != float64(3001) || got["truncated"] != false || got["distinct_patterns"] != float64(2) {
 		t.Fatalf("scan summary: %s", asJSON(t, out))
 	}
-	first := got["patterns"].([]*patternGroup)[0]
-	if first.Count != 1 || !strings.Contains(first.Example, "svc-backup") || !first.First.Equal(needle) {
+	first := got["patterns"].([]any)[0].(map[string]any)
+	firstSeen, _ := time.Parse(time.RFC3339Nano, first["first_seen"].(string))
+	if first["count"] != float64(1) || !strings.Contains(first["example"].(string), "svc-backup") || !firstSeen.Equal(needle) {
 		t.Fatalf("rarest pattern = %s", asJSON(t, first))
 	}
-	rare := got["rare_values"].([]rareField)
-	if len(rare) == 0 || rare[0].Field != "method" || rare[0].Rare[0].Value != "password" || rare[0].Rare[0].Count != 1 {
+	rare := got["rare_values"].([]any)
+	if len(rare) == 0 {
+		t.Fatalf("no rare values: %s", asJSON(t, out))
+	}
+	r0 := rare[0].(map[string]any)
+	v0 := r0["rare_values"].([]any)[0].(map[string]any)
+	if r0["field"] != "method" || v0["value"] != "password" || v0["count"] != float64(1) {
 		t.Fatalf("rare values = %s", asJSON(t, rare))
+	}
+	if enc := asJSON(t, out); strings.Index(enc, `"scanned"`) > strings.Index(enc, `"patterns"`) {
+		t.Fatalf("summary after the patterns: %s", enc[:200])
 	}
 
 	capped, err := h.runAgentTool(context.Background(), "log_patterns", map[string]any{"max_rows": float64(1000), "sort": "count"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if c := capped.(map[string]any); c["scanned"] != 1000 || c["truncated"] != true || !strings.Contains(c["note"].(string), "max_rows") {
+	if c := toolMap(t, capped); c["scanned"] != float64(1000) || c["truncated"] != true || !strings.Contains(c["note"].(string), "max_rows") {
 		t.Fatalf("capped scan: %s", asJSON(t, capped))
 	}
 }
@@ -83,8 +93,8 @@ func TestAgentSaveView(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	got := out.(map[string]any)
-	if got["matching_rows"] != 6 || got["warning"] != nil {
+	got := toolMap(t, out)
+	if got["matching_rows"] != float64(6) || got["warning"] != nil || got["highlight_applied"] != true || !strings.Contains(fmt.Sprint(got["confirmed"]), "6 rows") {
 		t.Fatalf("save_view: %s", asJSON(t, out))
 	}
 	saved, err := ws.Get(got["id"].(string))
@@ -101,7 +111,7 @@ func TestAgentSaveView(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if out.(map[string]any)["warning"] == nil {
+	if toolMap(t, out)["warning"] == nil {
 		t.Fatalf("empty view must warn: %s", asJSON(t, out))
 	}
 	delete(in, "end_time")

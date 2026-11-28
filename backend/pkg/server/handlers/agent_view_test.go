@@ -38,9 +38,17 @@ func TestAgentFinalViewKeepsModelChoicesUnlessTableIsEmpty(t *testing.T) {
 
 	// A tool given no source searched every source, so the view shows all.
 	all := agentStep{Tool: "log_histogram", Input: map[string]any{"start_time": "2005-06-03T00:00:00Z", "end_time": "2005-06-04T00:00:00Z"}}
-	got = h.agentFinalView([]agentStep{query, all})
+	facet := agentStep{Tool: "facet_logs", Input: map[string]any{"source": "api.log", "start_time": "2005-06-03T00:00:00Z", "end_time": "2005-06-05T00:00:00Z"}}
+	got = h.agentFinalView([]agentStep{facet, all})
 	if s, ok := got["sources"].([]any); !ok || len(s) != 0 {
 		t.Fatalf("all sources: %v", got["sources"])
+	}
+	// A view that presents a query uses that step's own sources and window,
+	// so the table shows the rows the tool counted, not the query over
+	// every source and window the turn touched.
+	got = h.agentFinalView([]agentStep{query, all})
+	if s, _ := got["sources"].([]any); len(s) != 1 || s[0] != "api.log" || got["query"] != "level:error" || got["start_date"] != "2005-06-03T00:00:00Z" || got["end_date"] != "2005-06-05T00:00:00Z" {
+		t.Fatalf("query scope: %v", got)
 	}
 
 	// A last probe that matched nothing does not become the view's query.

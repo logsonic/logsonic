@@ -1,31 +1,160 @@
 package mcp
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"regexp"
+	"sort"
+	"strconv"
 	"strings"
 
 	"github.com/mark3labs/mcp-go/mcp"
 	"github.com/mark3labs/mcp-go/server"
 )
 
-// uiCommandTimeoutMS is how long the server waits for the UI's ack. A
-// command that runs a search acks after the search finishes (up to ~4.5s),
-// so leave room for that and stay under the 30s HTTP client timeout.
+// uiCommandTimeoutMS is how long the server waits for the UI's ack. The
+// browser caps its own work per command at 8s (search and chart waits
+// included), so leave room for that and stay under the 30s HTTP client
+// timeout.
 const uiCommandTimeoutMS = 10000
 
+// maxShowViewFilters bounds ui_show_view: each filter is one UI round trip.
+const maxShowViewFilters = 8
+
+var apiErrorRE = regexp.MustCompile(`(?s)^LogSonic API (\d+): (.*)$`)
+
+// uiTimeoutMessage is what the model sees when the UI did not answer: the
+// command may still have been applied, so it must check before retrying.
+func uiTimeoutMessage() string {
+	return fmt.Sprintf("the LogSonic UI did not answer within %ds; the change may still have applied. "+
+		"Call ui_get_state to check before retrying", uiCommandTimeoutMS/1000)
+}
+
 // uiCommand sends one command to the connected web UI via POST /ui/command
-// and returns the UI's response (status, warnings, state after the command).
+// and returns the UI's response (status, visible summary, warnings, state
+// after the command). A rejected command or a timeout becomes a short,
+// readable error instead of the raw HTTP body.
 func (c *client) uiCommand(ctx context.Context, cmdType string, args map[string]any) (json.RawMessage, error) {
 	if args == nil {
 		args = map[string]any{}
 	}
-	return c.postContext(ctx, "/ui/command", map[string]any{
+	data, err := c.postContext(ctx, "/ui/command", map[string]any{
 		"type":       cmdType,
 		"args":       args,
 		"timeout_ms": uiCommandTimeoutMS,
 	})
+	if err != nil {
+		return nil, uiCommandError(err)
+	}
+	return shapeUIResponse(data), nil
+}
+
+// uiCommandError turns the server's error responses into plain messages.
+// no_ui_connected keeps its status word: callers match on it.
+func uiCommandError(err error) error {
+	m := apiErrorRE.FindStringSubmatch(err.Error())
+	if m == nil {
+		return err
+	}
+	code, _ := strconv.Atoi(m[1])
+	var body struct {
+		Status   string          `json:"status"`
+		Error    string          `json:"error"`
+		Warnings []string        `json:"warnings"`
+		State    json.RawMessage `json:"state"`
+	}
+	if json.Unmarshal([]byte(m[2]), &body) != nil {
+		if code == 504 {
+			return errors.New(uiTimeoutMessage())
+		}
+		return err
+	}
+	switch {
+	case body.Status == "timeout" || code == 504:
+		return errors.New(uiTimeoutMessage())
+	case body.Status == "error" && code == 422:
+		msg := body.Error
+		if msg == "" {
+			msg = "the UI rejected the command"
+		}
+		var parts []string
+		parts = append(parts, msg)
+		if len(body.Warnings) > 0 {
+			parts = append(parts, "warnings: "+strings.Join(body.Warnings, "; "))
+		}
+		var state struct {
+			Visible json.RawMessage `json:"visible"`
+		}
+		if len(body.State) > 0 && json.Unmarshal(body.State, &state) == nil && len(state.Visible) > 0 {
+			parts = append(parts, "visible: "+string(state.Visible))
+		}
+		return errors.New(strings.Join(parts, "\n"))
+	}
+	return err
+}
+
+// shapeUIResponse puts the summary first: status, visible (what the table
+// shows, copied from state.visible), warnings, then the rest, state last.
+// Unknown or non-object bodies pass through unchanged.
+func shapeUIResponse(data json.RawMessage) json.RawMessage {
+	var top map[string]json.RawMessage
+	if json.Unmarshal(data, &top) != nil {
+		return data
+	}
+	if _, ok := top["visible"]; !ok {
+		var state struct {
+			Visible json.RawMessage `json:"visible"`
+		}
+		if raw, ok := top["state"]; ok && json.Unmarshal(raw, &state) == nil && len(state.Visible) > 0 {
+			top["visible"] = state.Visible
+		}
+	}
+	return orderedJSON(top, []string{"status", "error", "visible", "warnings"}, []string{"state"})
+}
+
+// orderedJSON encodes an object with the first keys in order, then the
+// remaining keys sorted, then the last keys.
+func orderedJSON(m map[string]json.RawMessage, first, last []string) json.RawMessage {
+	placed := map[string]bool{}
+	var keys []string
+	for _, k := range first {
+		if _, ok := m[k]; ok {
+			keys = append(keys, k)
+			placed[k] = true
+		}
+	}
+	for _, k := range last {
+		placed[k] = true
+	}
+	var middle []string
+	for k := range m {
+		if !placed[k] {
+			middle = append(middle, k)
+		}
+	}
+	sort.Strings(middle)
+	keys = append(keys, middle...)
+	for _, k := range last {
+		if _, ok := m[k]; ok {
+			keys = append(keys, k)
+		}
+	}
+	var buf bytes.Buffer
+	buf.WriteByte('{')
+	for i, k := range keys {
+		if i > 0 {
+			buf.WriteByte(',')
+		}
+		name, _ := json.Marshal(k)
+		buf.Write(name)
+		buf.WriteByte(':')
+		buf.Write(m[k])
+	}
+	buf.WriteByte('}')
+	return buf.Bytes()
 }
 
 // uiTool registers a tool that sends one UI command; shape builds the
@@ -72,9 +201,9 @@ func registerUITools(s *server.MCPServer, c *client) {
 
 	// ----------------------------------------------------------- ui_get_state
 	uiTool(s, c, mcp.NewTool("ui_get_state",
-		mcp.WithDescription("Read the current LogSonic viewer state and available options: query, filters, sources, time and timezone, columns and widths, layout lock, sort, page, preview rows, sidebar, color rules, saved query drafts, and bounded workspace summaries. "+
-			"Every ui_* tool returns this same state after its change. Fails with no_ui_connected when no UI is open "+
-			"(then use ui_focus, or ask the user to open the server URL)."),
+		mcp.WithDescription("Read the full LogSonic viewer state and available options: query, filters, sources, time and timezone, columns and widths, layout lock, sort, page, preview rows, sidebar, color rules, saved query drafts, and bounded workspace summaries. "+
+			"Other ui_* tools return a compact state after their change, led by visible {rows_total, rows_on_page, empty, error, still_loading}. "+
+			"Fails with no_ui_connected when no UI is open (then use ui_focus, or ask the user to open the server URL)."),
 		mcp.WithReadOnlyHintAnnotation(true),
 	), "get_state", nil)
 
@@ -127,11 +256,11 @@ func registerUITools(s *server.MCPServer, c *client) {
 		mcp.WithDescription("Set up the whole log view in one call and run one search: query, time range, sources, filters, columns, sort. "+
 			"Only the fields you pass change. The usual way to show the user an analysis result."),
 		mcp.WithString("query", mcp.Description("Bleve query (replaces the current one; filters below are added on top)")),
-		mcp.WithString("relative_time", mcp.Description("Relative range: last-5-minutes, last-15-minutes, last-30-minutes, last-60-minutes, last-24-hours, last-7-days, last-30-days, last-quarter, year-to-date, last-1-year, last-10-years, all-time")),
-		mcp.WithString("start_date", mcp.Description("Absolute start, RFC3339 or Unix ms (with end_date)")),
-		mcp.WithString("end_date", mcp.Description("Absolute end, RFC3339 or Unix ms (with start_date)")),
-		mcp.WithArray("sources", mcp.WithStringItems(), mcp.Description("Sources to show (empty array = all)")),
-		mcp.WithArray("filters", mcp.Description("Field filters: [{\"field\":\"level\",\"value\":\"error\"},{\"field\":\"host\",\"value\":\"db1\",\"exclude\":true}]"),
+		mcp.WithString("relative_time", mcp.Description(relativeTimeHelp)),
+		mcp.WithString("start_date", mcp.Description("Absolute start, RFC3339 or Unix ms (with end_date); no zone means UTC")),
+		mcp.WithString("end_date", mcp.Description("Absolute end, RFC3339 or Unix ms (with start_date); no zone means UTC")),
+		mcp.WithArray("sources", mcp.WithStringItems(), mcp.Description("Sources to show (empty array = all); \"payments\" matches payments.jsonl")),
+		mcp.WithArray("filters", mcp.Description("Up to 8 field filters: [{\"field\":\"level\",\"value\":\"error\"},{\"field\":\"host\",\"value\":\"db1\",\"exclude\":true}]; \"level:error\" and \"-host:db1\" also work"),
 			mcp.Items(map[string]any{"type": "object", "properties": map[string]any{
 				"field": map[string]any{"type": "string"}, "value": map[string]any{"type": "string"}, "exclude": map[string]any{"type": "boolean"},
 			}, "required": []string{"field", "value"}})),
@@ -139,17 +268,24 @@ func registerUITools(s *server.MCPServer, c *client) {
 		mcp.WithString("sort_by", mcp.Description("Sort field")),
 		mcp.WithString("sort_order", mcp.Enum("asc", "desc"), mcp.Description("Sort order")),
 	), func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
-		steps, err := showViewSteps(req)
+		steps, notes, err := showViewSteps(req)
 		if err != nil {
 			return resultErr(err), nil
 		}
 		var last json.RawMessage
-		var warnings []string
+		warnings := append([]string(nil), notes...)
+		var applied []string
 		for _, step := range steps {
 			data, err := c.uiCommand(ctx, step.cmd, step.args)
 			if err != nil {
-				return resultErr(fmt.Errorf("%s: %w", step.cmd, err)), nil
+				msg := fmt.Sprintf("%s: %v", step.cmd, err)
+				if len(applied) > 0 {
+					msg += fmt.Sprintf("\nEarlier changes in this call were applied (%s); call ui_get_state to see the table before retrying.",
+						strings.Join(applied, ", "))
+				}
+				return resultErr(errors.New(msg)), nil
 			}
+			applied = append(applied, step.cmd)
 			var resp struct {
 				Warnings []string `json:"warnings"`
 			}
@@ -158,14 +294,15 @@ func registerUITools(s *server.MCPServer, c *client) {
 			}
 			last = data
 		}
-		var out map[string]any
+		var out map[string]json.RawMessage
 		if json.Unmarshal(last, &out) != nil {
 			return resultText(last), nil
 		}
 		if len(warnings) > 0 {
-			out["warnings"] = warnings
+			encoded, _ := json.Marshal(warnings)
+			out["warnings"] = encoded
 		}
-		return jsonResult(out), nil
+		return resultText(shapeUIResponse(orderedJSON(out, nil, nil))), nil
 	})
 
 	// ------------------------------------------------------------ ui_set_query
@@ -180,9 +317,9 @@ func registerUITools(s *server.MCPServer, c *client) {
 	// ------------------------------------------------------------- ui_set_time
 	uiTool(s, c, mcp.NewTool("ui_set_time",
 		mcp.WithDescription("Set the UI time range: a relative preset, or an absolute start/end."),
-		mcp.WithString("relative", mcp.Description("last-5-minutes, last-15-minutes, last-30-minutes, last-60-minutes, last-24-hours, last-7-days, last-30-days, last-quarter, year-to-date, last-1-year, last-10-years, all-time")),
-		mcp.WithString("start", mcp.Description("Absolute start, RFC3339 or Unix ms")),
-		mcp.WithString("end", mcp.Description("Absolute end, RFC3339 or Unix ms")),
+		mcp.WithString("relative", mcp.Description(relativeTimeHelp)),
+		mcp.WithString("start", mcp.Description("Absolute start, RFC3339 or Unix ms; no zone means UTC")),
+		mcp.WithString("end", mcp.Description("Absolute end, RFC3339 or Unix ms; no zone means UTC")),
 		runArg,
 	), "set_time", func(req mcp.CallToolRequest) (map[string]any, error) {
 		return argsWithout(req), nil
@@ -190,7 +327,7 @@ func registerUITools(s *server.MCPServer, c *client) {
 
 	// ---------------------------------------------------------- ui_set_sources
 	uiTool(s, c, mcp.NewTool("ui_set_sources",
-		mcp.WithDescription("Choose which sources the UI shows. Empty list shows all."),
+		mcp.WithDescription("Choose which sources the UI shows. Empty list shows all. Names match case-insensitively and by unique stem (\"payments\" -> payments.jsonl); an unknown name fails with the list of available sources."),
 		mcp.WithArray("sources", mcp.WithStringItems(), mcp.Description("Source names (list_sources)")),
 		runArg,
 	), "set_sources", func(req mcp.CallToolRequest) (map[string]any, error) {
@@ -289,7 +426,8 @@ func registerUITools(s *server.MCPServer, c *client) {
 		mcp.WithDescription("Open or close the Fields panel (top values per field for the current search)."),
 		mcp.WithBoolean("open", mcp.Required(), mcp.Description("true to open")),
 	), "set_fields_panel", func(req mcp.CallToolRequest) (map[string]any, error) {
-		return map[string]any{"open": req.GetBool("open", true)}, nil
+		open, err := requiredBool(req, "open")
+		return map[string]any{"open": open}, err
 	})
 
 	// ------------------------------------------------------------- ui_sidebar
@@ -301,7 +439,11 @@ func registerUITools(s *server.MCPServer, c *client) {
 		mcp.WithBoolean("open", mcp.Required(), mcp.Description("true to open, false to close")),
 	), "set_sidebar", func(req mcp.CallToolRequest) (map[string]any, error) {
 		panel, err := requiredString(req, "panel")
-		return map[string]any{"panel": panel, "open": req.GetBool("open", true)}, err
+		if err != nil {
+			return nil, err
+		}
+		open, err := requiredBool(req, "open")
+		return map[string]any{"panel": panel, "open": open}, err
 	})
 
 	// -------------------------------------------------------- ui_open_workspace
@@ -324,24 +466,68 @@ type uiStep struct {
 	args map[string]any
 }
 
+const relativeTimeHelp = "Relative range: last-5-minutes, last-15-minutes, last-30-minutes, last-60-minutes, last-24-hours, last-7-days, last-30-days, last-quarter, year-to-date, last-1-year, last-10-years, all-time. Short forms such as 1h, 90m, 7d, last hour and today are accepted."
+
+// requiredBool reads a boolean that small models may send as a string
+// ("true", "no") or a number (1/0). Missing or unreadable values fail
+// instead of silently defaulting.
+func requiredBool(req mcp.CallToolRequest, key string) (bool, error) {
+	raw, ok := req.GetArguments()[key]
+	if !ok || raw == nil {
+		return false, fmt.Errorf("%s is required (true or false)", key)
+	}
+	if b, ok := lenientBool(raw); ok {
+		return b, nil
+	}
+	return false, fmt.Errorf("%s must be true or false", key)
+}
+
+func lenientBool(v any) (bool, bool) {
+	switch b := v.(type) {
+	case bool:
+		return b, true
+	case float64:
+		if b == 1 || b == 0 {
+			return b == 1, true
+		}
+	case int:
+		if b == 1 || b == 0 {
+			return b == 1, true
+		}
+	case string:
+		switch strings.ToLower(strings.TrimSpace(b)) {
+		case "true", "yes", "y", "on", "1":
+			return true, true
+		case "false", "no", "n", "off", "0":
+			return false, true
+		}
+	}
+	return false, false
+}
+
 // showViewSteps turns ui_show_view's arguments into UI commands that each
-// skip the search (run:false), then one run_search, then the columns.
-func showViewSteps(req mcp.CallToolRequest) ([]uiStep, error) {
+// skip the search (run:false), then one run_search, then the columns. It
+// also returns notes on how loosely shaped arguments were read.
+func showViewSteps(req mcp.CallToolRequest) ([]uiStep, []string, error) {
 	args := req.GetArguments()
 	noRun := func(m map[string]any) map[string]any {
 		m["run"] = false
 		return m
 	}
 	var steps []uiStep
-	if q, ok := args["query"]; ok {
+	var notes []string
+	if q, ok := args["query"]; ok && q != nil {
 		steps = append(steps, uiStep{"set_query", noRun(map[string]any{"query": fmt.Sprint(q)})})
 	}
 	rel := strings.TrimSpace(req.GetString("relative_time", ""))
-	start, end := strings.TrimSpace(req.GetString("start_date", "")), strings.TrimSpace(req.GetString("end_date", ""))
+	start, end := timeArg(args["start_date"]), timeArg(args["end_date"])
 	switch {
-	case start != "" || end != "":
-		if start == "" || end == "" {
-			return nil, fmt.Errorf("pass both start_date and end_date")
+	case start != nil || end != nil:
+		if start == nil || end == nil {
+			return nil, nil, fmt.Errorf("pass both start_date and end_date")
+		}
+		if rel != "" {
+			notes = append(notes, "both relative_time and start_date/end_date were given; used start_date/end_date")
 		}
 		steps = append(steps, uiStep{"set_time", noRun(map[string]any{"start": start, "end": end})})
 	case rel != "":
@@ -350,7 +536,7 @@ func showViewSteps(req mcp.CallToolRequest) ([]uiStep, error) {
 	if _, ok := args["sources"]; ok {
 		sources, err := stringList(req, "sources")
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		if sources == nil {
 			sources = []string{}
@@ -358,10 +544,14 @@ func showViewSteps(req mcp.CallToolRequest) ([]uiStep, error) {
 		steps = append(steps, uiStep{"set_sources", noRun(map[string]any{"sources": sources})})
 	}
 	if raw, ok := args["filters"]; ok {
-		filters, err := parseFilters(raw)
+		filters, filterNotes, err := parseFilters(raw)
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
+		if len(filters) > maxShowViewFilters {
+			return nil, nil, fmt.Errorf("ui_show_view accepts at most %d filters; put the rest in query", maxShowViewFilters)
+		}
+		notes = append(notes, filterNotes...)
 		for _, f := range filters {
 			f["run"] = false
 			steps = append(steps, uiStep{"add_filter", f})
@@ -373,7 +563,7 @@ func showViewSteps(req mcp.CallToolRequest) ([]uiStep, error) {
 			sort["field"] = by
 		}
 		if order != "" {
-			sort["order"] = order
+			sort["order"] = strings.ToLower(order)
 		}
 		steps = append(steps, uiStep{"set_sort", sort})
 	}
@@ -383,43 +573,174 @@ func showViewSteps(req mcp.CallToolRequest) ([]uiStep, error) {
 	if _, ok := args["columns"]; ok {
 		columns, err := stringList(req, "columns")
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		steps = append(steps, uiStep{"set_columns", map[string]any{"columns": columns}})
 	}
-	return steps, nil
+	return steps, notes, nil
 }
 
-func parseFilters(raw any) ([]map[string]any, error) {
+// timeArg keeps a start/end value as sent (string or Unix number) so the
+// UI can read it; empty strings count as absent.
+func timeArg(v any) any {
+	switch t := v.(type) {
+	case nil:
+		return nil
+	case string:
+		if s := strings.TrimSpace(t); s != "" {
+			return s
+		}
+		return nil
+	default:
+		return t
+	}
+}
+
+var filterFieldRE = regexp.MustCompile(`^[A-Za-z0-9_.@]+$`)
+
+var filterStartRE = regexp.MustCompile(`^\s*[+!-]?[A-Za-z0-9_.@]+\s*(:|=|!=|==)`)
+
+// splitFilterString splits a comma-separated filter string, but only at
+// commas that begin another field:value filter, so a comma inside a value
+// ("message:connection reset, retrying") stays part of that value.
+func splitFilterString(s string) []string {
+	var parts []string
+	start := 0
+	for i := 0; i < len(s); i++ {
+		if s[i] == ',' && filterStartRE.MatchString(s[i+1:]) {
+			parts = append(parts, s[start:i])
+			start = i + 1
+		}
+	}
+	parts = append(parts, s[start:])
+	out := parts[:0]
+	for _, p := range parts {
+		if p = strings.TrimSpace(p); p != "" {
+			out = append(out, p)
+		}
+	}
+	return out
+}
+
+// parseFilters reads ui_show_view filters in the shapes models send:
+// an array (or one object) of {field, value, exclude?}, single-key objects
+// ({"level":"error"}), strings ("level:error", "+level:error",
+// "-host:db1", "host!=db1", "level=error"), a JSON string of any of these,
+// or a comma-separated string of filter strings (split only where the next
+// piece starts with field:value). Notes describe readings.
+func parseFilters(raw any) ([]map[string]any, []string, error) {
+	var notes []string
 	if s, ok := raw.(string); ok {
-		if strings.TrimSpace(s) == "" {
-			return nil, nil
+		s = strings.TrimSpace(s)
+		if s == "" {
+			return nil, nil, nil
 		}
-		var v []any
-		if err := json.Unmarshal([]byte(s), &v); err != nil {
-			return nil, fmt.Errorf("filters: invalid JSON array: %w", err)
+		if strings.HasPrefix(s, "[") || strings.HasPrefix(s, "{") {
+			var v any
+			if err := json.Unmarshal([]byte(s), &v); err != nil {
+				return nil, nil, fmt.Errorf("filters: invalid JSON: %w", err)
+			}
+			raw = v
+		} else {
+			var list []any
+			for _, part := range splitFilterString(s) {
+				list = append(list, part)
+			}
+			raw = list
 		}
-		raw = v
+	}
+	if m, ok := raw.(map[string]any); ok {
+		raw = []any{m}
 	}
 	list, ok := raw.([]any)
 	if !ok {
-		return nil, fmt.Errorf("filters must be an array of {field, value, exclude?}")
+		return nil, nil, fmt.Errorf("filters must be an array of {field, value, exclude?}")
 	}
 	out := make([]map[string]any, 0, len(list))
 	for i, item := range list {
-		m, ok := item.(map[string]any)
-		if !ok {
-			return nil, fmt.Errorf("filters[%d] must be an object", i)
+		var field string
+		var value any
+		exclude := false
+		switch v := item.(type) {
+		case string:
+			f, val, ex, err := parseFilterString(v)
+			if err != nil {
+				return nil, nil, fmt.Errorf("filters[%d]: %w", i, err)
+			}
+			field, value, exclude = f, val, ex
+			sign := ""
+			if exclude {
+				sign = " (excluded)"
+			}
+			notes = append(notes, fmt.Sprintf("read filter %q as %s = %s%s", v, field, val, sign))
+		case map[string]any:
+			field, _ = v["field"].(string)
+			value = v["value"]
+			if field == "" && len(v) == 1 {
+				for k, val := range v {
+					field, value = k, val
+				}
+			}
+			if ex, ok := v["exclude"]; ok && ex != nil {
+				b, ok := lenientBool(ex)
+				if !ok {
+					return nil, nil, fmt.Errorf("filters[%d].exclude must be true or false", i)
+				}
+				exclude = b
+			}
+		default:
+			return nil, nil, fmt.Errorf("filters[%d] must be an object like {\"field\":\"level\",\"value\":\"error\"} or a string like \"level:error\"", i)
 		}
-		field, _ := m["field"].(string)
-		if strings.TrimSpace(field) == "" || m["value"] == nil {
-			return nil, fmt.Errorf("filters[%d] needs field and value", i)
+		field = strings.TrimSpace(field)
+		if field == "" || value == nil {
+			return nil, nil, fmt.Errorf("filters[%d] needs field and value", i)
 		}
-		f := map[string]any{"field": field, "value": fmt.Sprint(m["value"])}
-		if ex, ok := m["exclude"].(bool); ok {
-			f["exclude"] = ex
+		f := map[string]any{"field": field, "value": fmt.Sprint(value)}
+		if exclude {
+			f["exclude"] = true
 		}
 		out = append(out, f)
 	}
-	return out, nil
+	return out, notes, nil
+}
+
+// parseFilterString reads "level:error", "+level:error", "-host:db1",
+// "!host:db1", "host!=db1", "level=error" and quoted values.
+func parseFilterString(s string) (field, value string, exclude bool, err error) {
+	s = strings.TrimSpace(s)
+	switch {
+	case strings.HasPrefix(s, "-"), strings.HasPrefix(s, "!"):
+		exclude = true
+		s = s[1:]
+	case strings.HasPrefix(s, "+"):
+		s = s[1:]
+	}
+	sep := -1
+	width := 1
+	for i := 0; i < len(s); i++ {
+		if strings.HasPrefix(s[i:], "!=") {
+			sep, width, exclude = i, 2, true
+			break
+		}
+		if strings.HasPrefix(s[i:], "==") {
+			sep, width = i, 2
+			break
+		}
+		if s[i] == ':' || s[i] == '=' {
+			sep = i
+			break
+		}
+	}
+	if sep <= 0 {
+		return "", "", false, fmt.Errorf("%q is not field:value", s)
+	}
+	field = strings.TrimSpace(s[:sep])
+	value = strings.TrimSpace(s[sep+width:])
+	if len(value) >= 2 && (value[0] == '"' || value[0] == '\'') && value[len(value)-1] == value[0] {
+		value = value[1 : len(value)-1]
+	}
+	if !filterFieldRE.MatchString(field) || value == "" {
+		return "", "", false, fmt.Errorf("%q is not field:value", s)
+	}
+	return field, value, exclude, nil
 }

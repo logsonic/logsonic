@@ -18,18 +18,30 @@ var agentWindowTools = map[string]bool{
 }
 
 // agentDataSpan is the first and last timestamp of the named sources (all
-// sources when none are named), from the catalog. The end is one second
-// past the last row, so a window ending there includes it.
+// sources when none are named), from the catalog. Names are resolved like
+// the tools resolve them ("payments" -> "payments.jsonl"); a name that
+// matches nothing gives no span. The end is one second past the last row,
+// so a window ending there includes it.
 func (h *Services) agentDataSpan(sources []string) (time.Time, time.Time, bool) {
 	if h.Catalog == nil {
 		return time.Time{}, time.Time{}, false
 	}
+	list := h.Catalog.List()
 	want := map[string]bool{}
-	for _, s := range h.Catalog.ResolveSources(sources) {
-		want[s] = true
+	for _, s := range sources {
+		name, _, err := agentResolveSource(s, list)
+		if err != nil {
+			return time.Time{}, time.Time{}, false
+		}
+		if name == "" {
+			// "all"
+			want = map[string]bool{}
+			break
+		}
+		want[name] = true
 	}
 	var first, last time.Time
-	for _, e := range h.Catalog.List() {
+	for _, e := range list {
 		if len(want) > 0 && !want[e.Name] {
 			continue
 		}
@@ -46,24 +58,84 @@ func (h *Services) agentDataSpan(sources []string) (time.Time, time.Time, bool) 
 	return first.UTC(), last.UTC().Add(time.Second), true
 }
 
-// agentFillWindow returns the tool input with start_time and end_time set
-// to the data span when the model gave neither. The input is copied: the
-// original is what the model sent and is replayed to it unchanged.
-func (h *Services) agentFillWindow(name string, in map[string]any) map[string]any {
-	if !agentWindowTools[name] || toolString(in, "start_time") != "" || toolString(in, "end_time") != "" {
-		return in
+// Read tools whose source and time arguments agentFillWindow normalises.
+// Imports, UI and external tools are never rewritten: the approval gate reads
+// their input as the model sent it.
+var agentNormalizedTools = map[string]bool{
+	"query_logs": true, "analyze_logs": true, "facet_logs": true, "log_histogram": true,
+	"log_patterns": true, "compare_windows": true, "log_context": true, "save_view": true,
+}
+
+var agentTimeKeys = []string{"start_time", "end_time", "baseline_start", "baseline_end", "incident_start", "incident_end", "timestamp"}
+
+// agentFillWindow returns the input a read tool runs with, which is also
+// what its step records and what the final view and the page re-read: the
+// source resolved to catalog names and times in RFC3339 UTC, and, for the
+// window tools given no window, start_time and end_time set to the data's
+// span. notes say what was reinterpreted, for the tool's result. A value
+// that cannot be read is left as sent, so the tool reports the error. The
+// input is copied: the original is what the model sent and is replayed to it
+// unchanged.
+//
+// queryNote describes a rewrite of the query argument (agentNormalizeQuery),
+// for the tool's result. ui_show_view and ui_set_query get only that query
+// rewrite. Every tool rewritten here runs without approval
+// (agentToolNeedsApproval), and the one returned input is both what the gate
+// sees and what runs.
+func (h *Services) agentFillWindow(name string, in map[string]any) (map[string]any, []string, string) {
+	switch name {
+	case "ui_show_view":
+		out, queryNote := h.agentNormalizeQueryInput(in, "sources")
+		return out, nil, queryNote
+	case "ui_set_query":
+		out, queryNote := h.agentNormalizeQueryInput(in, "")
+		return out, nil, queryNote
 	}
-	start, end, ok := h.agentDataSpan(agentSources(in))
-	if !ok {
-		return in
+	if !agentNormalizedTools[name] {
+		return in, nil, ""
 	}
+	in, queryNote := h.agentNormalizeQueryInput(in, "source")
 	out := make(map[string]any, len(in)+2)
 	for k, v := range in {
 		out[k] = v
 	}
-	out["start_time"] = start.Format(time.RFC3339)
-	out["end_time"] = end.Format(time.RFC3339)
-	return out
+	var notes []string
+	note := func(n string) {
+		if n != "" && !agentContains(notes, n) {
+			notes = append(notes, n)
+		}
+	}
+	sources := agentSourceNames(in)
+	if resolved, sourceNotes, err := h.agentSourceArg(in); err == nil {
+		sources = resolved
+		delete(out, "sources")
+		if len(resolved) == 0 {
+			delete(out, "source")
+		} else {
+			out["source"] = strings.Join(resolved, ", ")
+		}
+		for _, n := range sourceNotes {
+			note(n)
+		}
+	}
+	for _, key := range agentTimeKeys {
+		if _, ok := in[key]; !ok {
+			continue
+		}
+		t, set, n, err := h.agentTimeArg(in, key, sources, strings.HasSuffix(key, "_end") || key == "end_time")
+		if err != nil || !set {
+			continue
+		}
+		out[key] = agentFormatTime(t)
+		note(n)
+	}
+	if agentWindowTools[name] && toolString(in, "start_time") == "" && toolString(in, "end_time") == "" {
+		if start, end, ok := h.agentDataSpan(sources); ok {
+			out["start_time"] = start.Format(time.RFC3339)
+			out["end_time"] = end.Format(time.RFC3339)
+		}
+	}
+	return out, notes, queryNote
 }
 
 // agentAutoViewID prefixes the step id of the view applied after a turn. The
@@ -103,6 +175,9 @@ func (h *Services) agentFinalView(steps []agentStep) map[string]any {
 	modelSetSources, modelSetTime, modelSetQuery := false, false, false
 	emptyView := false
 	lastQuery, haveQuery := "", false
+	// The sources and window of the query step the view presents.
+	var querySources []string
+	var queryStart, queryEnd time.Time
 
 	for _, step := range steps {
 		if step.IsError {
@@ -134,19 +209,25 @@ func (h *Services) agentFinalView(steps []agentStep) map[string]any {
 				if toolString(step.Input, keys[0]) == "" || toolString(step.Input, keys[1]) == "" {
 					continue
 				}
-				if s, e, err := agentTimeRange(step.Input, keys[0], keys[1]); err == nil {
+				if s, e, _, err := h.agentWindowArg(step.Input, keys[0], keys[1], names); err == nil {
 					addWindow(s, e)
 				}
 			}
 			if step.Tool == "log_context" {
-				if t, err := time.Parse(time.RFC3339Nano, toolString(step.Input, "timestamp")); err == nil {
+				if t, set, _, err := h.agentTimeArg(step.Input, "timestamp", names, false); err == nil && set {
 					addWindow(t.Add(-15*time.Minute), t.Add(15*time.Minute))
 				}
 			}
 			// Only a query that found rows is worth showing: a last probe
 			// that matched nothing would leave the table empty again.
+			// The step input holds what ran: the normalised query, the
+			// resolved sources and the window (agentFillWindow).
 			if step.Tool == "query_logs" && agentCount(step.Output, "total_count") > 0 {
 				lastQuery, haveQuery = toolString(step.Input, "query"), true
+				querySources, queryStart, queryEnd = names, time.Time{}, time.Time{}
+				if s, e, _, err := h.agentWindowArg(step.Input, "start_time", "end_time", names); err == nil && toolString(step.Input, "start_time") != "" && toolString(step.Input, "end_time") != "" {
+					queryStart, queryEnd = s, e
+				}
 			}
 		case step.Tool == "ui_show_view":
 			if _, ok := step.Input["sources"]; ok {
@@ -172,6 +253,15 @@ func (h *Services) agentFinalView(steps []agentStep) map[string]any {
 	}
 	if !dataRead {
 		return nil
+	}
+	// A view with a query shows that query's own sources and window, so the
+	// table holds the rows the tool counted, not the query over every source
+	// and window the turn touched.
+	if haveQuery && !modelSetQuery {
+		sources, allSources = querySources, len(querySources) == 0
+		if !queryStart.IsZero() {
+			start, end = queryStart, queryEnd
+		}
 	}
 	// Tools given no source searched everything, so the view does too.
 	if allSources {
@@ -208,11 +298,23 @@ func (h *Services) agentFinalView(steps []agentStep) map[string]any {
 	return args
 }
 
+// agentResolveSources maps names to catalog names like the tools do; a
+// name that resolves to nothing or several sources is kept as given.
 func (h *Services) agentResolveSources(names []string) []string {
 	if h.Catalog == nil {
 		return names
 	}
-	return h.Catalog.ResolveSources(names)
+	list := h.Catalog.List()
+	out := make([]string, 0, len(names))
+	for _, n := range names {
+		if resolved, _, err := agentResolveSource(n, list); err == nil && resolved != "" {
+			n = resolved
+		}
+		if !agentContains(out, n) {
+			out = append(out, n)
+		}
+	}
+	return out
 }
 
 // agentViewEmpty reports whether a UI tool result says the table shows no
@@ -230,11 +332,16 @@ func agentViewEmpty(output any) bool {
 
 // agentCount reads a numeric field of a tool output; -1 when absent.
 func agentCount(output any, key string) int64 {
-	m, ok := output.(map[string]any)
-	if !ok {
+	var v any
+	switch m := output.(type) {
+	case map[string]any:
+		v = m[key]
+	case agentObj:
+		v, _ = m.Get(key)
+	default:
 		return -1
 	}
-	switch n := m[key].(type) {
+	switch n := v.(type) {
 	case float64:
 		return int64(n)
 	case int:

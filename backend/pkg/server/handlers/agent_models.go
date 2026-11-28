@@ -11,6 +11,7 @@ import (
 	"os"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -24,6 +25,10 @@ const (
 type agentModel struct {
 	ID   string `json:"id"`
 	Name string `json:"name,omitempty"`
+	// From a local server's model details; absent when unknown. Tools is a
+	// pointer so "no tool support" differs from "not reported".
+	Tools         *bool `json:"tools,omitempty"`
+	ContextWindow int   `json:"context_window,omitempty"`
 }
 
 // agentModelsKey picks the key for listing models at endpoint u. A key the
@@ -236,5 +241,193 @@ func (h *Services) HandleAgentModels(w http.ResponseWriter, r *http.Request) {
 		writeAgentError(w, http.StatusBadGateway, "Could not list models: "+err.Error(), nil)
 		return
 	}
+	if origin := agentOllamaOrigin(endpoint); origin != "" {
+		ollamaModelDetails(r.Context(), origin, models)
+	}
 	json.NewEncoder(w).Encode(map[string]any{"models": models, "style": style, "url": agentModelsURL(endpoint).String()})
+}
+
+// Bounds for reading model details from a local server: the first
+// agentModelDetailsMax models, a few at a time, within one short deadline.
+const (
+	agentModelDetailsMax      = 40
+	agentModelDetailsParallel = 4
+	agentModelDetailsTimeout  = 3 * time.Second
+)
+
+// agentOllamaOrigin is the origin of an endpoint that is a local Ollama (the
+// same rule as the context window lookup), or "".
+func agentOllamaOrigin(u *url.URL) string {
+	if u == nil || !agentLoopbackHost(u.Hostname()) || !agentOllamaPorts[u.Port()] {
+		return ""
+	}
+	return u.Scheme + "://" + u.Host
+}
+
+// ollamaModelDetails fills tools and context_window from a local Ollama:
+// the loaded window from /api/ps, else num_ctx from /api/show. A model with
+// neither runs with a window Ollama sizes at load time, so its window is
+// left out (unknown) rather than guessed. No key is sent and redirects are
+// refused. Models it cannot read keep both fields empty.
+func ollamaModelDetails(ctx context.Context, origin string, models []agentModel) {
+	ctx, cancel := context.WithTimeout(ctx, agentModelDetailsTimeout)
+	defer cancel()
+	client := agentProxyClient(agentModelDetailsTimeout)
+	loaded := ollamaLoaded(ctx, client, origin)
+	sem := make(chan struct{}, agentModelDetailsParallel)
+	var wg sync.WaitGroup
+	for i := range models[:min(len(models), agentModelDetailsMax)] {
+		wg.Add(1)
+		sem <- struct{}{}
+		go func(m *agentModel) {
+			defer func() { <-sem; wg.Done() }()
+			m.ContextWindow = ollamaLoadedWindow(loaded, m.ID)
+			show, ok := ollamaShow(ctx, client, origin, m.ID)
+			if !ok {
+				return
+			}
+			m.Tools = show.tools()
+			// Only an exact window: a guess is reported as unknown.
+			if w, exact := show.window(); m.ContextWindow == 0 && exact {
+				m.ContextWindow = w
+			}
+		}(&models[i])
+	}
+	wg.Wait()
+}
+
+// agentDetectTarget is a local model server the detect route looks for.
+type agentDetectTarget struct {
+	Name, Kind, Origin, URL string
+}
+
+// agentDetectTargets are the only addresses GET /agent/detect probes. They
+// are fixed: the page cannot name another host, and no key is ever sent.
+// Tests replace them with local fakes.
+var agentDetectTargets = []agentDetectTarget{
+	{Name: "Ollama", Kind: "ollama", Origin: "http://localhost:11434", URL: "http://localhost:11434/v1/chat/completions"},
+	{Name: "LM Studio", Kind: "lmstudio", Origin: "http://localhost:1234", URL: "http://localhost:1234/v1/chat/completions"},
+}
+
+const agentDetectTimeout = 1500 * time.Millisecond
+
+type agentDetectEndpoint struct {
+	Name     string       `json:"name"`
+	Provider string       `json:"provider"`
+	URL      string       `json:"url"`
+	Models   []agentModel `json:"models"`
+}
+
+// HandleAgentDetect reports which local model servers answer and their
+// models, for the setup step in Settings > Agent. Servers that do not answer
+// within agentDetectTimeout are left out.
+func (h *Services) HandleAgentDetect(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Content-Type", "application/json")
+	targets := agentDetectTargets
+	found := make([]*agentDetectEndpoint, len(targets))
+	var wg sync.WaitGroup
+	for i, t := range targets {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			found[i] = agentDetect(r.Context(), t)
+		}()
+	}
+	wg.Wait()
+	out := []agentDetectEndpoint{}
+	for _, e := range found {
+		if e != nil {
+			out = append(out, *e)
+		}
+	}
+	json.NewEncoder(w).Encode(map[string]any{"endpoints": out})
+}
+
+func agentDetect(ctx context.Context, t agentDetectTarget) *agentDetectEndpoint {
+	listCtx, cancel := context.WithTimeout(ctx, agentDetectTimeout)
+	defer cancel()
+	client := agentProxyClient(agentDetectTimeout)
+	base, err := url.Parse(t.Origin)
+	if err != nil {
+		return nil
+	}
+	var models []agentModel
+	switch t.Kind {
+	case "ollama":
+		list, err := getAgentModelsPage(listCtx, client, base.JoinPath("/api/tags"), "")
+		if err != nil {
+			return nil
+		}
+		for _, m := range list.Models {
+			if m.Name != "" && len(models) < agentModelsMax {
+				models = append(models, agentModel{ID: m.Name})
+			}
+		}
+		sort.Slice(models, func(i, j int) bool { return models[i].ID < models[j].ID })
+		ollamaModelDetails(ctx, t.Origin, models)
+	case "lmstudio":
+		var ok bool
+		if models, ok = lmStudioModels(listCtx, client, base); !ok {
+			list, err := getAgentModelsPage(listCtx, client, base.JoinPath("/v1/models"), "")
+			if err != nil {
+				return nil
+			}
+			for _, m := range list.Data {
+				if m.ID != "" && len(models) < agentModelsMax {
+					models = append(models, agentModel{ID: m.ID})
+				}
+			}
+		}
+		sort.Slice(models, func(i, j int) bool { return models[i].ID < models[j].ID })
+	default:
+		return nil
+	}
+	if models == nil {
+		models = []agentModel{}
+	}
+	return &agentDetectEndpoint{Name: t.Name, Provider: agentProviderOpenAI, URL: t.URL, Models: models}
+}
+
+// lmStudioModels reads LM Studio's own model list, which says which models
+// take tools and the window a loaded model runs with. Embedding models are
+// left out. ok is false when the route is missing (older LM Studio).
+func lmStudioModels(ctx context.Context, client *http.Client, base *url.URL) ([]agentModel, bool) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, base.JoinPath("/api/v0/models").String(), nil)
+	if err != nil {
+		return nil, false
+	}
+	resp, err := client.Do(req)
+	if err != nil {
+		return nil, false
+	}
+	defer resp.Body.Close()
+	var list struct {
+		Data []struct {
+			ID           string   `json:"id"`
+			Type         string   `json:"type"`
+			Loaded       int      `json:"loaded_context_length"`
+			Capabilities []string `json:"capabilities"`
+		} `json:"data"`
+	}
+	if resp.StatusCode != http.StatusOK || json.NewDecoder(io.LimitReader(resp.Body, agentModelsMaxBody)).Decode(&list) != nil {
+		return nil, false
+	}
+	models := []agentModel{}
+	for _, m := range list.Data {
+		if m.ID == "" || m.Type == "embeddings" || len(models) >= agentModelsMax {
+			continue
+		}
+		item := agentModel{ID: m.ID, ContextWindow: m.Loaded}
+		if m.Capabilities != nil {
+			tools := false
+			for _, c := range m.Capabilities {
+				if c == "tool_use" {
+					tools = true
+				}
+			}
+			item.Tools = &tools
+		}
+		models = append(models, item)
+	}
+	return models, true
 }

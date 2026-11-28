@@ -48,23 +48,34 @@ func asJSON(t *testing.T, v any) string {
 	return string(b)
 }
 
+// toolMap decodes a tool result the way the model and the page read it.
+func toolMap(t *testing.T, v any) map[string]any {
+	t.Helper()
+	var m map[string]any
+	if err := json.Unmarshal([]byte(asJSON(t, v)), &m); err != nil {
+		t.Fatal(err)
+	}
+	return m
+}
+
 func TestAgentFacetLogsTopValues(t *testing.T) {
 	h, _ := agentIncidentStore(t)
 	out, err := h.runAgentTool(context.Background(), "facet_logs", map[string]any{"query": "level:ERROR", "fields": []any{"level", "_src"}, "top": float64(3)})
 	if err != nil {
 		t.Fatal(err)
 	}
-	got := out.(map[string]any)
-	if got["total_count"] != 6 || got["sampled"] != false {
+	got := toolMap(t, out)
+	if got["total_count"] != float64(6) || got["sampled"] != false {
 		t.Fatalf("facets: %s", asJSON(t, out))
 	}
-	fields := got["fields"].([]agentFacetField)
+	fields := got["fields"].([]any)
 	if len(fields) != 2 {
 		t.Fatalf("field filter: %s", asJSON(t, fields))
 	}
 	for _, f := range fields {
-		if len(f.Top) != 1 || f.Top[0].Count != 6 {
-			t.Errorf("field %s: %+v", f.Field, f.Top)
+		top := f.(map[string]any)["top"].([]any)
+		if len(top) != 1 || top[0].(map[string]any)["count"] != float64(6) {
+			t.Errorf("field %v", f)
 		}
 	}
 }
@@ -75,16 +86,21 @@ func TestAgentHistogramFindsPeak(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	got := out.(map[string]any)
-	if got["total_count"] != 26 {
+	got := toolMap(t, out)
+	if got["total_count"] != float64(26) {
 		t.Fatalf("histogram: %s", asJSON(t, out))
 	}
-	peak := got["peak"].(agentBucket)
-	if peak.Count < 6 || peak.BySource["payments.log"] < 6 {
+	peak := got["peak"].(map[string]any)
+	if peak["count"].(float64) < 6 || peak["by_source"].(map[string]any)["payments.log"].(float64) < 6 {
 		t.Fatalf("peak: %+v", peak)
 	}
-	if buckets := got["buckets"].([]agentBucket); len(buckets) == 0 || buckets[0].Count == 0 || buckets[len(buckets)-1].Count == 0 {
+	buckets := got["buckets"].([]any)
+	count := func(b any) float64 { return b.(map[string]any)["count"].(float64) }
+	if len(buckets) == 0 || len(buckets) > agentHistogramBuckets || count(buckets[0]) == 0 || count(buckets[len(buckets)-1]) == 0 {
 		t.Fatalf("empty edge buckets not trimmed: %s", asJSON(t, buckets))
+	}
+	if got["first_active"] == nil || got["last_active"] == nil {
+		t.Fatalf("no active span: %s", asJSON(t, out))
 	}
 }
 
@@ -94,21 +110,25 @@ func TestAgentLogContextIsAscendingAndTrimmed(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	got := out.(map[string]any)
-	logs := got["logs"].([]map[string]interface{})
-	if got["total_count"] != 6 || len(logs) != 6 {
+	got := toolMap(t, out)
+	logs := got["logs"].([]any)
+	if got["total_count"] != float64(6) || len(logs) != 6 {
 		t.Fatalf("context: %s", asJSON(t, out))
 	}
 	var prev time.Time
-	for _, row := range logs {
-		ts := row["timestamp"].(time.Time)
+	for _, item := range logs {
+		row := item.(map[string]any)
+		ts, _ := time.Parse(time.RFC3339Nano, row["timestamp"].(string))
 		if ts.Before(prev) {
 			t.Fatalf("not ascending: %v before %v", ts, prev)
 		}
 		prev = ts
-		if msg := row["message"].(string); len(msg) > agentMaxFieldChars+40 {
-			t.Fatalf("long field not trimmed: %d bytes", len(msg))
+		if msg := row["message"].(string); len(msg) > agentRowValueChars+40 || (len(msg) > 100 && !strings.Contains(msg, "more bytes]")) {
+			t.Fatalf("long field not clipped with a marker: %d bytes", len(msg))
 		}
+	}
+	if logs[0].(map[string]any)["_anchor"] != true {
+		t.Fatalf("anchor not marked on the row at the timestamp: %s", asJSON(t, logs[0]))
 	}
 	if _, err := h.runAgentTool(context.Background(), "log_context", map[string]any{"timestamp": "yesterday"}); err == nil {
 		t.Fatal("accepted a non-RFC3339 timestamp")
@@ -125,14 +145,17 @@ func TestAgentCompareWindowsReportsDeltas(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	got := out.(map[string]any)
-	baseline, inc := got["baseline"].(agentWindowSummary), got["incident"].(agentWindowSummary)
-	if baseline.TotalCount != 20 || inc.TotalCount != 6 || inc.ByLevel["ERROR"] != 6 || baseline.BySource["checkout.log"] != 10 {
+	got := toolMap(t, out)
+	baseline, inc := got["baseline"].(map[string]any), got["incident"].(map[string]any)
+	if baseline["total_count"] != float64(20) || inc["total_count"] != float64(6) || inc["by_level"].(map[string]any)["ERROR"] != float64(6) || baseline["by_source"].(map[string]any)["checkout.log"] != float64(10) {
 		t.Fatalf("windows: %s", asJSON(t, out))
 	}
-	levels := got["level_changes"].([]map[string]any)
-	if len(levels) != 2 || levels[0]["key"] != "INFO" || levels[0]["change"] != -20 {
+	levels := got["level_changes"].([]any)
+	if first := levels[0].(map[string]any); len(levels) != 2 || first["key"] != "INFO" || first["change"] != float64(-20) {
 		t.Fatalf("level deltas: %v", levels)
+	}
+	if got["baseline_defaulted"] != nil {
+		t.Fatalf("explicit baseline reported as defaulted: %s", asJSON(t, out))
 	}
 	if _, err := h.runAgentTool(context.Background(), "compare_windows", map[string]any{"baseline_start": base.Format(time.RFC3339)}); err == nil {
 		t.Fatal("accepted missing window bounds")
@@ -169,16 +192,16 @@ func TestAgentCompareWindowsDoesNotCountSharedBoundaryTwice(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	got := out.(map[string]any)
-	baseline, inc := got["baseline"].(agentWindowSummary), got["incident"].(agentWindowSummary)
+	got := toolMap(t, out)
+	baseline, inc := int(got["baseline"].(map[string]any)["total_count"].(float64)), int(got["incident"].(map[string]any)["total_count"].(float64))
 	whole, err := h.agentTotal(context.Background(), "", nil, start, end.Add(-time.Nanosecond))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if baseline.TotalCount+inc.TotalCount != whole || inc.TotalCount == 0 {
-		t.Fatalf("baseline %d + incident %d != whole %d", baseline.TotalCount, inc.TotalCount, whole)
+	if baseline+inc != whole || inc == 0 {
+		t.Fatalf("baseline %d + incident %d != whole %d", baseline, inc, whole)
 	}
-	if baseline.End != split.UTC().Format(time.RFC3339) {
-		t.Fatalf("baseline end shown as %s", baseline.End)
+	if end := got["baseline"].(map[string]any)["end"]; end != split.UTC().Format(time.RFC3339) {
+		t.Fatalf("baseline end shown as %s", end)
 	}
 }

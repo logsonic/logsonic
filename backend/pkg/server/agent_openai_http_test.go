@@ -14,7 +14,7 @@ import (
 
 func clearAgentTestEnv(t *testing.T) {
 	t.Helper()
-	for _, k := range []string{"LOGSONIC_AGENT_PROVIDER", "LOGSONIC_AGENT_PROXY_URL", "LOGSONIC_AGENT_MODEL", "LOGSONIC_AGENT_PROXY_KEY", "ANTHROPIC_API_KEY", "OPENAI_API_KEY"} {
+	for _, k := range []string{"LOGSONIC_AGENT_PROVIDER", "LOGSONIC_AGENT_PROXY_URL", "LOGSONIC_AGENT_MODEL", "LOGSONIC_AGENT_PROXY_KEY", "ANTHROPIC_API_KEY", "OPENAI_API_KEY", "LOGSONIC_AGENT_PROFILE", "LOGSONIC_AGENT_CONTEXT", "LOGSONIC_AGENT_REASONING"} {
 		t.Setenv(k, "")
 	}
 }
@@ -90,7 +90,9 @@ func TestAgentOpenAIChatToolRoundTrip(t *testing.T) {
 		case 1:
 			w.Write([]byte(`{"choices":[{"message":{"role":"assistant","content":null,"tool_calls":[{"id":"call_1","type":"function","function":{"name":"query_logs","arguments":"{\"query\":\"checkout\",\"limit\":5}"}}]},"finish_reason":"tool_calls"}]}`))
 		default:
-			if len(body.Messages) != 4 {
+			// system, user, assistant call, tool result, then the answer
+			// reminder that rides along after tool results.
+			if len(body.Messages) != 5 || body.Messages[4].Role != "user" {
 				t.Fatalf("messages=%d", len(body.Messages))
 			}
 			assistant, tool := body.Messages[2], body.Messages[3]
@@ -179,7 +181,7 @@ func TestAgentOpenAIStreamReassemblesToolCalls(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer resp.Body.Close()
-	events := readAgentSSE(t, resp)
+	events := legacyAgentEvents(readAgentSSE(t, resp))
 	var names []string
 	var text strings.Builder
 	for _, ev := range events {

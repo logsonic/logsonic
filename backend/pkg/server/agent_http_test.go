@@ -148,7 +148,7 @@ func TestAgentIngestAndQueryViaProxyTools(t *testing.T) {
 	if out.Answer == "" || len(out.Steps) != 2 {
 		t.Fatalf("response=%+v", out)
 	}
-	if out.Steps[0].Tool != "ingest_local" || out.Steps[1].Tool != "query_logs" || !bytes.Contains(out.Steps[1].Output, []byte("checkout failed")) {
+	if out.Steps[0].Tool != "ingest_local" || out.Steps[1].Tool != "query_logs" || !bytes.Contains(out.Steps[1].Output, []byte(`"message":"failed"`)) || !bytes.Contains(out.Steps[1].Output, []byte(`"checkout"`)) {
 		t.Fatalf("steps=%+v", out.Steps)
 	}
 }
@@ -295,7 +295,7 @@ func TestAgentMCPUIActionUsesBridgeAck(t *testing.T) {
 		var results []struct {
 			Content string `json:"content"`
 		}
-		if err := json.Unmarshal(body.Messages[len(body.Messages)-1].Content, &results); err != nil || len(results) != 1 || !strings.Contains(results[0].Content, `"status":"applied"`) || !strings.Contains(results[0].Content, `"query":"timeout"`) {
+		if err := json.Unmarshal(body.Messages[len(body.Messages)-1].Content, &results); err != nil || len(results) != 2 || !strings.Contains(results[0].Content, `"status":"applied"`) || !strings.Contains(results[0].Content, `"query":"timeout"`) {
 			t.Errorf("UI ack not passed to model: %s (%v)", body.Messages[len(body.Messages)-1].Content, err)
 		}
 		w.Write([]byte(`{"stop_reason":"end_turn","content":[{"type":"text","text":"The log view query is set to timeout."}]}`))
@@ -336,6 +336,14 @@ func TestAgentMCPUIActionUsesBridgeAck(t *testing.T) {
 				Args map[string]any `json:"args"`
 			}
 			if json.Unmarshal([]byte(strings.TrimSpace(strings.TrimPrefix(line, "data: "))), &cmd) != nil || cmd.Type == "" {
+				continue
+			}
+			if cmd.Type == "get_state" {
+				// The turn's context block reads the table state first.
+				ack, _ := json.Marshal(map[string]any{"id": cmd.ID, "ok": true, "state": map[string]any{"route": "/", "query": ""}})
+				if resp, err := http.Post(ts.URL+"/api/v1/ui/ack", "application/json", bytes.NewReader(ack)); err == nil {
+					resp.Body.Close()
+				}
 				continue
 			}
 			if cmd.Type != "set_query" || cmd.Args["query"] != "timeout" {
@@ -392,6 +400,19 @@ func writeAnthropicStream(w http.ResponseWriter, events ...string) {
 type agentSSEEvent struct {
 	Name string
 	Data map[string]any
+}
+
+// legacyAgentEvents keeps the events that existed before the contract added
+// context, round, thinking, usage and notice, so order checks stay focused.
+func legacyAgentEvents(events []agentSSEEvent) []agentSSEEvent {
+	var out []agentSSEEvent
+	for _, ev := range events {
+		switch ev.Name {
+		case "text", "step_start", "step", "approval_required", "done", "error":
+			out = append(out, ev)
+		}
+	}
+	return out
 }
 
 func readAgentSSE(t *testing.T, resp *http.Response) []agentSSEEvent {
@@ -498,7 +519,8 @@ func TestAgentStreamsTextStepsAndPreservesThinking(t *testing.T) {
 	if resp.StatusCode != 200 || !strings.HasPrefix(resp.Header.Get("Content-Type"), "text/event-stream") {
 		t.Fatalf("status=%d type=%s", resp.StatusCode, resp.Header.Get("Content-Type"))
 	}
-	events := readAgentSSE(t, resp)
+	all := readAgentSSE(t, resp)
+	events := legacyAgentEvents(all)
 	var names []string
 	var text strings.Builder
 	for _, ev := range events {
@@ -506,6 +528,15 @@ func TestAgentStreamsTextStepsAndPreservesThinking(t *testing.T) {
 		if ev.Name == "text" {
 			text.WriteString(ev.Data["delta"].(string))
 		}
+	}
+	var thinking strings.Builder
+	for _, ev := range all {
+		if ev.Name == "thinking" {
+			thinking.WriteString(ev.Data["delta"].(string))
+		}
+	}
+	if thinking.String() != "Need sources." {
+		t.Errorf("thinking events: %q", thinking.String())
 	}
 	got := strings.Join(names, ",")
 	if got != "text,text,step_start,step,text,text,done" {
@@ -547,8 +578,8 @@ func TestAgentStreamReportsProxyFailureAsErrorEvent(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer resp.Body.Close()
-	events := readAgentSSE(t, resp)
-	if len(events) != 1 || events[0].Name != "error" || !strings.Contains(events[0].Data["error"].(string), "busy") {
+	events := legacyAgentEvents(readAgentSSE(t, resp))
+	if len(events) != 1 || events[0].Name != "error" || !strings.Contains(events[0].Data["error"].(string), "busy") || events[0].Data["stats"] == nil {
 		t.Fatalf("events: %+v", events)
 	}
 }

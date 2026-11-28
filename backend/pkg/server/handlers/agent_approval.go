@@ -35,6 +35,20 @@ func withAgentApprovalPolicy(ctx context.Context, approveAll bool) context.Conte
 	return context.WithValue(ctx, agentApprovalPolicyKey{}, policy)
 }
 
+type agentTextCallKey struct{}
+
+// agentTextCallContext marks a call the model wrote as text rather than as
+// a native tool call. Such a call may be a quotation of log text, so an
+// investigation-wide grant does not cover it: it always asks.
+func agentTextCallContext(ctx context.Context) context.Context {
+	return context.WithValue(ctx, agentTextCallKey{}, true)
+}
+
+func agentIsTextCall(ctx context.Context) bool {
+	v, _ := ctx.Value(agentTextCallKey{}).(bool)
+	return v
+}
+
 type agentApprovalRegistry struct {
 	mu      sync.Mutex
 	pending map[string]chan agentApprovalDecision
@@ -164,7 +178,8 @@ func (h *Services) awaitAgentApproval(ctx context.Context, events agentEvents, n
 		return err
 	}
 	policy, _ := ctx.Value(agentApprovalPolicyKey{}).(*agentApprovalPolicy)
-	if policy != nil && policy.all.Load() {
+	textCall := agentIsTextCall(ctx)
+	if policy != nil && policy.all.Load() && !textCall {
 		return nil
 	}
 	var raw [24]byte
@@ -185,7 +200,11 @@ func (h *Services) awaitAgentApproval(ctx context.Context, events agentEvents, n
 	r.pending[id] = decision
 	r.mu.Unlock()
 	defer func() { r.mu.Lock(); delete(r.pending, id); r.mu.Unlock() }()
-	e.ApprovalRequired(id, name, input, agentApprovalReason(name))
+	reason := agentApprovalReason(name)
+	if textCall {
+		reason += " (the model wrote this call as text, so approvals for the whole investigation do not cover it)"
+	}
+	e.ApprovalRequired(id, name, input, reason)
 	// The wait is bounded by the chat request's own deadline.
 	select {
 	case d := <-decision:

@@ -341,6 +341,9 @@ func NewServer(cfg Config) (*Server, error) {
 	r.With(agentLoopbackOnly, requireJSONBody).Put("/api/v1/agent/settings", h.HandleUpdateAgentSettings)
 	r.With(agentLoopbackOnly, requireJSONBody, middleware.ThrottleBacklog(2, 4, 5*time.Second)).Post("/api/v1/agent/models", h.HandleAgentModels)
 	r.With(agentLoopbackOnly, requireJSONBody, middleware.ThrottleBacklog(2, 4, 5*time.Second)).Post("/api/v1/agent/test", h.HandleAgentTest)
+	// Looks for Ollama and LM Studio on their fixed localhost ports only; the
+	// page cannot name another address, and no key is sent.
+	r.With(agentLoopbackOnly, middleware.ThrottleBacklog(2, 4, 5*time.Second)).Get("/api/v1/agent/detect", h.HandleAgentDetect)
 
 	// Set up API routes
 	r.Group(func(r chi.Router) {

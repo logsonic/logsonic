@@ -140,6 +140,10 @@ func TestAgentTurnEndsWithViewOfEvidence(t *testing.T) {
 	byType := map[string]bridgeCommand{}
 	var order []string
 	for _, c := range commands() {
+		if c.Type == "get_state" {
+			// The turn's context block reads the table state; not a view change.
+			continue
+		}
 		byType[c.Type] = c
 		order = append(order, c.Type)
 	}

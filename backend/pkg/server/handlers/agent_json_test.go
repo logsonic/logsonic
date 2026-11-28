@@ -35,15 +35,16 @@ func TestAutomaticJSONIngestPreservesTimestampAndStringFields(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	logs := result.(map[string]any)["logs"].([]map[string]interface{})
+	logs := toolMap(t, result)["logs"].([]any)
 	if len(logs) != 1 {
 		t.Fatalf("matching rows: %v", result)
 	}
-	if logs[0]["level"] != "ERROR" || logs[0]["service"] != "payments" {
-		t.Fatalf("string fields: %v", logs[0])
+	row := logs[0].(map[string]any)
+	if row["level"] != "ERROR" || row["service"] != "payments" {
+		t.Fatalf("string fields: %v", row)
 	}
-	ts, ok := logs[0]["timestamp"].(time.Time)
-	if !ok || !ts.Equal(time.Date(2026, 10, 28, 10, 18, 0, 0, time.UTC)) {
-		t.Fatalf("timestamp: %v", logs[0]["timestamp"])
+	ts, err := time.Parse(time.RFC3339Nano, row["timestamp"].(string))
+	if err != nil || !ts.Equal(time.Date(2026, 10, 28, 10, 18, 0, 0, time.UTC)) {
+		t.Fatalf("timestamp: %v", row["timestamp"])
 	}
 }

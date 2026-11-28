@@ -70,12 +70,23 @@ func TestAgentCloudWatchUsesOnePageAndExplicitProfile(t *testing.T) {
 	if !bytes.Contains(encoded, []byte("truncated")) {
 		t.Errorf("missing truncation indicator: %s", encoded)
 	}
+	// Millisecond times sent as strings are read as numbers.
+	if _, err := h.runAgentTool(context.Background(), "ingest_cloudwatch", map[string]any{"profile": "work", "region": "eu-central-1", "log_group": "/service/checkout", "start_time_ms": "1793095200000", "end_time_ms": float64(1793095300000)}); err != nil {
+		t.Fatal(err)
+	}
+	if args, _ := os.ReadFile(argsFile); !strings.Contains(string(args), "--start-time\n1793095200000\n--end-time\n1793095300000") {
+		t.Errorf("string millisecond times: %s", args)
+	}
+	if _, err := h.runAgentTool(context.Background(), "ingest_cloudwatch", map[string]any{"profile": "work", "region": "eu-central-1", "log_group": "/service/checkout", "start_time_ms": "soon"}); err == nil {
+		t.Error("accepted a non-numeric start_time_ms")
+	}
 	searched, err := h.agentQuery(context.Background(), map[string]any{"query": "cloud", "start_time": "2026-10-27T09:00:00Z", "end_time": "2026-10-27T11:00:00Z"}, false)
 	if err != nil {
 		t.Fatal(err)
 	}
 	found, _ := json.Marshal(searched)
-	if !bytes.Contains(found, []byte("cloud failure")) {
+	// Rows carry parsed fields, not _raw, so look for the parsed message.
+	if !bytes.Contains(found, []byte(`"total_count":1`)) || !bytes.Contains(found, []byte("failure")) {
 		t.Errorf("CloudWatch event time was not indexed: %s", found)
 	}
 }

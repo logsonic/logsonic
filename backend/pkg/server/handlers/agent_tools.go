@@ -16,6 +16,7 @@ import (
 	"regexp"
 	"runtime"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -24,9 +25,22 @@ import (
 	"logsonic/pkg/types"
 )
 
+// toolString reads a string argument. A number or boolean is read as its
+// text, so query:123 is not dropped to an empty (match-all) query. The
+// approval gate and the tool read arguments through this same function, so
+// both see the same value.
 func toolString(in map[string]any, key string) string {
-	v, _ := in[key].(string)
-	return strings.TrimSpace(v)
+	switch v := in[key].(type) {
+	case string:
+		return strings.TrimSpace(v)
+	case float64:
+		return strconv.FormatFloat(v, 'f', -1, 64)
+	case json.Number:
+		return v.String()
+	case bool:
+		return strconv.FormatBool(v)
+	}
+	return ""
 }
 
 func (h *Services) runAgentTool(ctx context.Context, name string, in map[string]any) (any, error) {
@@ -41,15 +55,7 @@ func (h *Services) runAgentTool(ctx context.Context, name string, in map[string]
 		if h.Catalog == nil {
 			return nil, errors.New("source catalog unavailable")
 		}
-		list := h.Catalog.List()
-		if len(list) > 100 {
-			list = list[:100]
-		}
-		out := make([]map[string]any, 0, len(list))
-		for _, s := range list {
-			out = append(out, map[string]any{"name": s.Name, "rows": s.Rows, "first_ts": s.FirstTS, "last_ts": s.LastTS})
-		}
-		return map[string]any{"sources": out}, nil
+		return h.agentListSources(ctx), nil
 	case "query_logs":
 		return h.agentQuery(ctx, in, false)
 	case "analyze_logs":
@@ -495,7 +501,7 @@ func (h *Services) agentIngestCloudWatch(ctx context.Context, in map[string]any)
 	args := []string{"logs", "filter-log-events", "--profile", profile, "--region", region, "--log-group-name", group, "--limit", "1000", "--no-paginate", "--output", "json"}
 	for _, key := range []string{"start_time_ms", "end_time_ms"} {
 		if raw, exists := in[key]; exists {
-			v, ok := raw.(float64)
+			v, ok := agentNumber(raw)
 			if !ok || v <= 0 || v != float64(int64(v)) {
 				return nil, fmt.Errorf("%s must be a positive millisecond timestamp", key)
 			}
@@ -594,35 +600,92 @@ func (w *limitedWriter) Write(p []byte) (int, error) {
 func (w *limitedWriter) Bytes() []byte  { return w.data }
 func (w *limitedWriter) String() string { return string(w.data) }
 
-func (h *Services) agentQuery(ctx context.Context, in map[string]any, analyze bool) (any, error) {
-	query := toolString(in, "query")
-	if len(query) > 512 {
-		return nil, errors.New("query too long")
+// agentListSources lists the catalog, largest totals first in the summary.
+func (h *Services) agentListSources(ctx context.Context) agentObj {
+	list := h.Catalog.List()
+	var rows int64
+	for _, e := range list {
+		rows += e.Rows
 	}
-	start, end, err := agentTimeRange(in, "start_time", "end_time")
+	out := agentObj{{"count", len(list)}, {"total_rows", rows}, {"truncated", false}}
+	if len(list) == 0 {
+		out.Set("hint", "Nothing is indexed yet; import a file the user names with ingest_local.")
+	}
+	if len(list) > 100 {
+		out.Set("truncated", true)
+		out.Set("note", fmt.Sprintf("Showing the first 100 of %d sources by name.", len(list)))
+		list = list[:100]
+	}
+	sources := make([]agentObj, 0, len(list))
+	for _, e := range list {
+		item := agentObj{{"name", e.Name}, {"rows", e.Rows}}
+		if e.FirstTS != nil && e.LastTS != nil {
+			item = append(item, agentKV{"first_ts", agentFormatTime(*e.FirstTS)}, agentKV{"last_ts", agentFormatTime(*e.LastTS)})
+		}
+		if e.DisplayName != "" && e.DisplayName != e.Name {
+			item = append(item, agentKV{"display_name", e.DisplayName})
+		}
+		sources = append(sources, item)
+	}
+	out.Set("sources", sources)
+	agentFit(&out, agentOutputBudget(ctx), "sources")
+	return out
+}
+
+// Row limits for query_logs.
+const (
+	agentQueryDefaultRows = 20
+	agentQueryMaxRows     = 100
+)
+
+func (h *Services) agentQuery(ctx context.Context, in map[string]any, analyze bool) (any, error) {
+	ctx, in = h.agentPrepareQuery(ctx, in)
+	query, sources, start, end, notes, err := h.agentSearchArgs(in)
 	if err != nil {
 		return nil, err
 	}
-	sources := agentSources(in)
-	limit := 20
-	if analyze {
-		limit = 200
-	}
-	if n, ok := in["limit"].(float64); ok && !analyze {
-		limit = int(n)
-		if limit < 1 {
-			limit = 1
-		}
-		if limit > 50 {
-			limit = 50
+	limit := 200
+	if !analyze {
+		var note string
+		limit, note = agentIntArg(in, "limit", agentQueryDefaultRows, 1, agentQueryMaxRows)
+		if note != "" {
+			notes = append(notes, note)
 		}
 	}
 	page, err := h.storage.SearchPage(ctx, storage.SearchOptions{Query: query, StartDate: start, EndDate: end, Sources: sources, Limit: limit, SortBy: "timestamp", SortOrder: "desc", SkipDistribution: true})
 	if err != nil {
-		return nil, err
+		return nil, agentQueryError(err)
 	}
 	if !analyze {
-		return map[string]any{"total_count": page.TotalCount, "returned": len(page.Logs), "logs": trimAgentRows(page.Logs)}, nil
+		rows := agentCompactRows(page.Logs)
+		out := agentObj{{"total_count", page.TotalCount}, {"returned", len(rows)}, {"truncated", page.TotalCount > len(rows)}, {"window", agentWindowObj(start, end)}}
+		if len(sources) > 0 {
+			out.Set("sources", sources)
+		}
+		agentSetNotes(ctx, &out, notes...)
+		if page.TotalCount == 0 {
+			out.Set("hint", h.agentZeroHint(ctx, query, sources, start, end))
+		} else if hint := agentHyphenHint(query); hint != "" {
+			// Bleve splits an unquoted hyphenated ID into words that each
+			// match, so a non-empty result may be far too broad.
+			out.Set("hint", "The query has an unquoted hyphenated value, which matches each part separately."+hint)
+		}
+		out.Set("logs", rows)
+		returned := len(rows)
+		if kept, cut := agentFit(&out, agentOutputBudget(ctx), "logs")["logs"]; cut {
+			returned = kept
+			out.Set("returned", kept)
+			out.Set("truncated", true)
+		}
+		// Written after the fit, so it states the rows actually returned.
+		if page.TotalCount > returned {
+			out.SetBefore("note", fmt.Sprintf("Showing the newest %d of %d matching rows; total_count is exact. Use facet_logs or log_histogram for counts, or narrow the query or window to read others.", returned, page.TotalCount), "truncated_note", "logs")
+			if kept, cut := agentFit(&out, agentOutputBudget(ctx), "logs")["logs"]; cut && kept < returned {
+				out.Set("returned", kept)
+				out.Set("note", fmt.Sprintf("Showing the newest %d of %d matching rows; total_count is exact. Use facet_logs or log_histogram for counts, or narrow the query or window to read others.", kept, page.TotalCount))
+			}
+		}
+		return out, nil
 	}
 	bySource := map[string]int{}
 	byLevel := map[string]int{}
@@ -631,26 +694,33 @@ func (h *Services) agentQuery(ctx context.Context, in map[string]any, analyze bo
 	for _, row := range page.Logs {
 		source := fmt.Sprint(row["_src"])
 		bySource[source]++
-		level := fmt.Sprint(row["level"])
-		if level == "<nil>" {
-			level = fmt.Sprint(row["severity"])
+		level := rowLevel(row)
+		if level == "" {
+			level = "(none)"
 		}
 		byLevel[level]++
-		if ts := fmt.Sprint(row["timestamp"]); len(ts) >= 16 {
-			byMinute[ts[:16]]++
-			bySourceMinute[ts[:16]+" | "+source]++
+		if ts, ok := row["timestamp"].(time.Time); ok {
+			minute := ts.UTC().Format("2006-01-02T15:04")
+			byMinute[minute]++
+			bySourceMinute[minute+" | "+source]++
 		}
 	}
 	type ranked struct {
 		Key   string `json:"key"`
 		Count int    `json:"count"`
 	}
+	// Ties break by key so the output is the same on every run.
 	rank := func(m map[string]int) []ranked {
 		out := make([]ranked, 0, len(m))
 		for k, v := range m {
 			out = append(out, ranked{k, v})
 		}
-		sort.Slice(out, func(i, j int) bool { return out[i].Count > out[j].Count })
+		sort.Slice(out, func(i, j int) bool {
+			if out[i].Count != out[j].Count {
+				return out[i].Count > out[j].Count
+			}
+			return out[i].Key < out[j].Key
+		})
 		if len(out) > 20 {
 			out = out[:20]
 		}
@@ -660,7 +730,6 @@ func (h *Services) agentQuery(ctx context.Context, in map[string]any, analyze bo
 	if len(samples) > 10 {
 		samples = samples[:10]
 	}
-	samples = trimAgentRows(samples)
 	spikes := []ranked{}
 	if len(byMinute) > 0 {
 		mean := float64(len(page.Logs)) / float64(len(byMinute))
@@ -670,5 +739,18 @@ func (h *Services) agentQuery(ctx context.Context, in map[string]any, analyze bo
 			}
 		}
 	}
-	return map[string]any{"total_count": page.TotalCount, "sampled": len(page.Logs), "by_source": rank(bySource), "by_level": rank(byLevel), "top_minutes": rank(byMinute), "source_minutes": rank(bySourceMinute), "candidate_spikes": spikes, "sample_logs": samples, "note": "Counts and candidate spikes are from the newest 200 matching rows, not a full baseline; total_count is exact. Shared minutes across sources suggest temporal correlation, not causation."}, nil
+	out := agentObj{
+		{"total_count", page.TotalCount},
+		{"sampled", len(page.Logs)},
+		{"truncated", false},
+		{"note", fmt.Sprintf("A sample: every count below comes from the newest %d of %d matching rows, not all of them; total_count is exact. Use log_histogram and facet_logs for exact counts. Shared minutes across sources suggest correlation, not causation.", len(page.Logs), page.TotalCount)},
+		{"window", agentWindowObj(start, end)},
+	}
+	agentSetNotes(ctx, &out, notes...)
+	if page.TotalCount == 0 {
+		out.Set("hint", h.agentZeroHint(ctx, query, sources, start, end))
+	}
+	out = append(out, agentObj{{"by_level", rank(byLevel)}, {"by_source", rank(bySource)}, {"candidate_spikes", spikes}, {"top_minutes", rank(byMinute)}, {"source_minutes", rank(bySourceMinute)}, {"sample_logs", agentCompactRows(samples)}}...)
+	agentFit(&out, agentOutputBudget(ctx), "sample_logs", "source_minutes", "top_minutes")
+	return out, nil
 }

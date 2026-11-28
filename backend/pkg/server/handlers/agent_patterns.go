@@ -2,7 +2,6 @@ package handlers
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"regexp"
@@ -265,7 +264,7 @@ type sparseField struct {
 
 // result renders the mined groups. sortBy is "rare" (fewest rows first),
 // "count" (most rows first) or "onset" (latest first appearance first).
-func (m *patternMiner) result(sortBy string, limit, valuesPerField int) map[string]any {
+func (m *patternMiner) result(sortBy string, limit, valuesPerField int) patternResult {
 	groups := make([]*patternGroup, 0, len(m.groups))
 	for _, g := range m.groups {
 		groups = append(groups, g)
@@ -344,60 +343,72 @@ func (m *patternMiner) result(sortBy string, limit, valuesPerField int) map[stri
 	if len(sparse) > 20 {
 		sparse = sparse[:20]
 	}
-	out := map[string]any{
-		"distinct_patterns": len(m.groups),
-		"patterns":          groups,
-		"rare_values":       rare,
-		"sparse_fields":     sparse,
-	}
-	if !m.first.IsZero() {
-		out["span"] = map[string]any{"first": m.first, "last": m.last}
-	}
-	if m.overflow > 0 {
-		out["rows_in_uncounted_patterns"] = m.overflow
-	}
-	return out
+	return patternResult{distinct: len(m.groups), groups: groups, rare: rare, sparse: sparse}
+}
+
+// patternResult is the mined output before it is laid out for the model.
+type patternResult struct {
+	distinct int
+	groups   []*patternGroup
+	rare     []rareField
+	sparse   []sparseField
 }
 
 func (h *Services) agentPatterns(ctx context.Context, in map[string]any) (any, error) {
+	ctx, in = h.agentPrepareQuery(ctx, in)
 	scanner, ok := h.storage.(rowScanner)
 	if !ok {
 		return nil, errors.New("storage backend cannot scan rows")
 	}
-	query, err := agentQueryText(in)
+	query, sources, start, end, notes, err := h.agentSearchArgs(in)
 	if err != nil {
 		return nil, err
 	}
-	start, end, err := agentTimeRange(in, "start_time", "end_time")
-	if err != nil {
-		return nil, err
-	}
-	sortBy := toolString(in, "sort")
+	sortBy := strings.ToLower(toolString(in, "sort"))
 	if sortBy != "count" && sortBy != "onset" {
 		sortBy = "rare"
 	}
 	limit := agentInt(in, "limit", 40, 1, 80)
 	maxRows := agentInt(in, "max_rows", agentPatternDefaultRows, 1000, agentPatternMaxRows)
 	miner := newPatternMiner()
-	scan, err := scanner.ScanRows(ctx, storage.SearchOptions{Query: query, StartDate: start, EndDate: end, Sources: agentSources(in), SortBy: "timestamp", SortOrder: "desc"}, maxRows, miner.Add)
+	scan, err := scanner.ScanRows(ctx, storage.SearchOptions{Query: query, StartDate: start, EndDate: end, Sources: sources, SortBy: "timestamp", SortOrder: "desc"}, maxRows, miner.Add)
 	if err != nil {
-		return nil, err
+		return nil, agentQueryError(err)
+	}
+	note := "Counts are exact over every scanned row. Patterns seen only a few times are the likeliest anomalies: report them with their example values before the high-count routine ones."
+	if scan.Truncated {
+		note = "Only the newest scanned rows were mined; raise max_rows or narrow the window for full coverage."
+	}
+	note += " Templates mask tokens containing digits as <*>; query a constant phrase from the template or example to see its rows."
+	hint := ""
+	if scan.Total == 0 {
+		hint = h.agentZeroHint(ctx, query, sources, start, end)
 	}
 	// Shrink the lists until the result fits the tool output budget.
+	budget := min(agentPatternOutputBytes, agentOutputBudget(ctx))
 	values := 4
 	for {
-		out := miner.result(sortBy, limit, values)
-		out["total_count"] = scan.Total
-		out["scanned"] = scan.Rows
-		out["truncated"] = scan.Truncated
-		out["sort"] = sortBy
-		note := "Counts are exact over every scanned row."
-		if scan.Truncated {
-			note = "Only the newest scanned rows were mined; raise max_rows or narrow the window for full coverage."
+		r := miner.result(sortBy, limit, values)
+		out := agentObj{{"total_count", scan.Total}, {"scanned", scan.Rows}, {"truncated", scan.Truncated}, {"sort", sortBy}, {"distinct_patterns", r.distinct}}
+		if miner.overflow > 0 {
+			out.Set("rows_in_uncounted_patterns", miner.overflow)
 		}
-		out["note"] = note + " Templates mask tokens containing digits as <*>; query a constant phrase from the template or example to see its rows."
-		encoded, _ := json.Marshal(out)
-		if len(encoded) <= agentPatternOutputBytes || (limit <= 5 && values <= 1) {
+		if !miner.first.IsZero() {
+			out.Set("span", agentObj{{"first", agentFormatTime(miner.first)}, {"last", agentFormatTime(miner.last)}})
+		}
+		out.Set("note", note)
+		agentSetNotes(ctx, &out, notes...)
+		if hint != "" {
+			out.Set("hint", hint)
+		}
+		out.Set("patterns", r.groups)
+		out.Set("rare_values", r.rare)
+		out.Set("sparse_fields", r.sparse)
+		if agentEncodedLen(out) <= budget {
+			return out, nil
+		}
+		if limit <= 5 && values <= 1 {
+			agentFit(&out, budget, "sparse_fields", "rare_values", "patterns")
 			return out, nil
 		}
 		limit = max(5, limit*2/3)
@@ -408,17 +419,17 @@ func (h *Services) agentPatterns(ctx context.Context, in map[string]any) (any, e
 // agentSaveView stores a finding as a workspace with a fixed time window, so
 // the operator can reopen exactly the evidence the agent confirmed.
 func (h *Services) agentSaveView(ctx context.Context, in map[string]any) (any, error) {
+	ctx, in = h.agentPrepareQuery(ctx, in)
 	if h.Workspaces == nil {
 		return nil, errors.New("workspace store unavailable")
 	}
-	start, end, err := agentTimeRange(in, "start_time", "end_time")
-	if err != nil {
-		return nil, err
+	if toolString(in, "name") == "" {
+		return nil, errors.New(`name is required, for example "Payments pool exhaustion 10:18"`)
 	}
 	if toolString(in, "start_time") == "" || toolString(in, "end_time") == "" {
-		return nil, errors.New("start_time and end_time are required")
+		return nil, fmt.Errorf("start_time and end_time are required: the window of the evidence rows, for example %s to 2026-10-28T10:30:00Z", agentTimeExample)
 	}
-	query, err := agentQueryText(in)
+	query, sources, start, end, notes, err := h.agentSearchArgs(in)
 	if err != nil {
 		return nil, err
 	}
@@ -434,27 +445,39 @@ func (h *Services) agentSaveView(ctx context.Context, in map[string]any) (any, e
 		Name:          toolString(in, "name"),
 		Description:   toolString(in, "description"),
 		Query:         query,
-		Sources:       agentSources(in),
+		Sources:       sources,
 		Time:          types.WorkspaceTime{Mode: "absolute", Start: start.UTC().Format(time.RFC3339), End: end.UTC().Format(time.RFC3339)},
 		SortBy:        "timestamp",
 		SortOrder:     "asc",
 		Columns:       columns,
 		Visualization: types.WorkspaceVisualization{Type: "logs", Bucket: "auto"},
 	}
+	highlight := false
 	if field, value := toolString(in, "highlight_field"), toolString(in, "highlight_value"); field != "" && value != "" {
 		ws.ColorRules = []types.WorkspaceColorRule{{Field: field, Operator: "contains", Value: value, Color: "bg-red-100", Enabled: true}}
+		highlight = true
+	}
+	// Count first: a query Bleve rejects should not leave a saved view.
+	total, err := h.agentTotal(ctx, query, ws.Sources, start, end)
+	if err != nil {
+		return nil, err
 	}
 	saved, err := h.Workspaces.Create(ws)
 	if err != nil {
 		return nil, err
 	}
-	total, err := h.agentTotal(ctx, query, ws.Sources, start, end)
-	if err != nil {
-		return nil, err
-	}
-	out := map[string]any{"id": saved.ID, "name": saved.Name, "matching_rows": total}
+	out := agentObj{{"id", saved.ID}, {"name", saved.Name}, {"matching_rows", total}}
 	if total == 0 {
-		out["warning"] = "The saved view matches no rows; check the query, sources and window."
+		out.Set("warning", "The saved view matches no rows; check the query, sources and window, then save a corrected view.")
+		out.Set("hint", h.agentZeroHint(ctx, query, ws.Sources, start, end))
+	} else {
+		out.Set("confirmed", fmt.Sprintf("Reopening this view shows %d rows.", total))
 	}
+	out.Set("window", agentWindowObj(start, end))
+	if len(ws.Sources) > 0 {
+		out.Set("sources", ws.Sources)
+	}
+	out.Set("highlight_applied", highlight)
+	agentSetNotes(ctx, &out, notes...)
 	return out, nil
 }
