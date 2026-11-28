@@ -61,8 +61,53 @@ export type AgentSettings = {
   openai_api_key_env?: boolean;
   mcp_config: string;
   mcp_config_in_storage: boolean;
+  /** Prompt size; absent when the server predates it. */
+  profile?: AgentProfileSetting;
+  profile_source?: AgentSettingSource;
+  /** Context window the agent should assume, in tokens; 0 = detect. */
+  context_tokens?: number;
+  context_source?: AgentSettingSource;
+  /** Whether the model's thinking phase is left alone or skipped; absent on an older server. */
+  reasoning?: AgentReasoningSetting;
+  reasoning_source?: AgentSettingSource;
   error?: string;
 };
+
+/** How much instruction and tool text the agent sends with each request. */
+export type AgentProfileSetting = 'auto' | 'full' | 'compact';
+
+export type AgentReasoningSetting = 'default' | 'off';
+
+export const AGENT_REASONING: { id: AgentReasoningSetting; name: string; help: string }[] = [
+  {
+    id: 'default',
+    name: 'Model default',
+    help: 'The model thinks before it acts when it is built to. Slower, and more accurate on a small model.',
+  },
+  {
+    id: 'off',
+    name: 'Off',
+    help: 'Asks the model to skip thinking. On LFM3 1.7B answers came about six times faster and were wrong more often.',
+  },
+];
+
+export const AGENT_PROFILES: { id: AgentProfileSetting; name: string; help: string }[] = [
+  {
+    id: 'auto',
+    name: 'Auto',
+    help: 'LogSonic picks Full or Compact from the model and its context window.',
+  },
+  {
+    id: 'full',
+    name: 'Full',
+    help: 'Sends the complete instructions and every tool. Best for large models.',
+  },
+  {
+    id: 'compact',
+    name: 'Compact',
+    help: 'Sends shorter instructions and fewer tools. Faster, and fits small context windows.',
+  },
+];
 
 /** Fields left out keep their saved value; '' resets a field to its default. */
 export type AgentSettingsUpdate = {
@@ -71,6 +116,9 @@ export type AgentSettingsUpdate = {
   model?: string;
   api_key?: string;
   clear_api_key?: boolean;
+  profile?: AgentProfileSetting;
+  context_tokens?: number;
+  reasoning?: AgentReasoningSetting;
 };
 
 export type AgentMCPServer = {
@@ -127,7 +175,13 @@ export function endpointHost(raw: string): string {
   }
 }
 
-export type AgentModelOption = { id: string; name?: string };
+export type AgentModelOption = {
+  id: string;
+  name?: string;
+  /** Known only for a local Ollama model. */
+  tools?: boolean;
+  context_window?: number;
+};
 
 export type AgentModelList = {
   models: AgentModelOption[];
@@ -182,6 +236,102 @@ export async function testAgentEndpoint(
       signal,
     })
   );
+}
+
+export type AgentDetectedEndpoint = {
+  name: string;
+  provider: AgentProvider;
+  url: string;
+  models: AgentModelOption[];
+};
+
+/**
+ * Looks for a local model server (Ollama, LM Studio) on this computer.
+ * Returns null when the server cannot say (an older LogSonic has no such
+ * route), so the page can leave the quick setup out.
+ */
+export async function fetchAgentDetect(
+  signal?: AbortSignal
+): Promise<AgentDetectedEndpoint[] | null> {
+  try {
+    const response = await fetch(`${API_BASE_URL}/agent/detect`, { signal });
+    if (!response.ok) return null;
+    const data = await response.json().catch(() => null);
+    if (!data || !Array.isArray(data.endpoints)) return null;
+    return (data.endpoints as unknown[]).flatMap((raw) => {
+      const e = raw as Partial<AgentDetectedEndpoint> | null;
+      if (!e || typeof e.url !== 'string' || typeof e.name !== 'string') return [];
+      const models = Array.isArray(e.models)
+        ? e.models.filter((m) => m && typeof m.id === 'string')
+        : [];
+      return [
+        {
+          name: e.name,
+          provider: e.provider === 'anthropic' ? 'anthropic' : 'openai',
+          url: e.url,
+          models,
+        },
+      ];
+    });
+  } catch {
+    return null;
+  }
+}
+
+/** Below this the agent's instructions, tools and results do not fit. */
+export const MIN_CONTEXT_TOKENS = 16000;
+export const RECOMMENDED_CONTEXT_TOKENS = 32768;
+
+export const formatTokens = (n: number) => n.toLocaleString('en-US');
+
+export type ModelFacts = {
+  /** true / false when the server said; undefined when unknown. */
+  tools?: boolean;
+  contextWindow?: number;
+  smallWindow: boolean;
+};
+
+/** What the endpoint reported about a model; a missing field stays unknown. */
+export function modelFacts(m: AgentModelOption | undefined): ModelFacts | null {
+  if (!m) return null;
+  const contextWindow =
+    typeof m.context_window === 'number' && m.context_window > 0 ? m.context_window : undefined;
+  const tools = typeof m.tools === 'boolean' ? m.tools : undefined;
+  if (tools === undefined && contextWindow === undefined) return null;
+  return {
+    tools,
+    contextWindow,
+    smallWindow: contextWindow !== undefined && contextWindow < MIN_CONTEXT_TOKENS,
+  };
+}
+
+/**
+ * The two commands that make a copy of a model with a 32,768-token window
+ * (docs/local-models.md, step 3). Null when the name is not safe to put in a
+ * shell command.
+ */
+export function bigContextCommands(
+  model: string,
+  os: PathOS
+): { name: string; command: string } | null {
+  const base = model.trim();
+  if (!/^[A-Za-z0-9][A-Za-z0-9._:/-]*$/.test(base)) return null;
+  const name = `${base.split(':')[0].split('/').pop()}-logsonic`.toLowerCase();
+  if (!/^[a-z0-9][a-z0-9._-]*$/.test(name)) return null;
+  const create = `ollama create ${name} -f Modelfile`;
+  const command =
+    os === 'windows'
+      ? `"FROM ${base}\`nPARAMETER num_ctx ${RECOMMENDED_CONTEXT_TOKENS}" | Out-File -Encoding ascii Modelfile\n${create}`
+      : `printf 'FROM ${base}\\nPARAMETER num_ctx ${RECOMMENDED_CONTEXT_TOKENS}\\n' > Modelfile\n${create}`;
+  return { name, command };
+}
+
+/** Parses the Context window field: '' means detect (0). Null when invalid. */
+export function parseContextTokens(raw: string): number | null {
+  const v = raw.trim();
+  if (v === '') return 0;
+  if (!/^\d{1,9}$/.test(v)) return null;
+  return Number(v);
 }
 
 const LOOPBACK = ['localhost', '127.0.0.1', '[::1]'];

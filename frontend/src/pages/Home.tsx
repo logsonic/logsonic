@@ -19,7 +19,7 @@ import { StatusBar } from '@/components/Shell/StatusBar';
 import { useCollapsiblePanel } from '@/hooks/useCollapsiblePanel';
 import { isNativeShell } from '@/lib/native';
 import Agent from '@/pages/Agent';
-import { AGENT_PANEL_MIN, useAgentStore } from '@/stores/useAgentStore';
+import { AGENT_PANEL_MAX, AGENT_PANEL_MIN, useAgentStore } from '@/stores/useAgentStore';
 import { useFacetStore } from '@/stores/useFacetStore';
 import { useLogResultStore } from '@/stores/useLogResultStore';
 import useSearchQueryParamsStore from '@/stores/useSearchQueryParams';
@@ -203,10 +203,15 @@ const Home = () => {
     return () => window.removeEventListener('keydown', onKey);
   }, [toggleAgent]);
 
-  // Focus moves into the composer when the dock opens from the keyboard or rail.
+  // Focus moves into the composer when the dock opens from the keyboard or rail,
+  // or to the approval the agent is waiting on, if any. (A running turn
+  // survives the dock closing: see lib/agent-run.)
   useEffect(() => {
     if (agentOpen) {
-      window.requestAnimationFrame(() => document.getElementById('ls-agent-input')?.focus());
+      window.requestAnimationFrame(() => {
+        const approval = document.querySelector<HTMLElement>('.ls-agent-approval');
+        (approval ?? document.getElementById('ls-agent-input'))?.focus();
+      });
     }
   }, [agentOpen]);
 
@@ -423,6 +428,7 @@ const Home = () => {
             aria-orientation="vertical"
             aria-label="Resize agent panel"
             aria-valuemin={AGENT_PANEL_MIN}
+            aria-valuemax={AGENT_PANEL_MAX}
             aria-valuenow={agentWidth}
             tabIndex={0}
             onPointerDown={startAgentResize}

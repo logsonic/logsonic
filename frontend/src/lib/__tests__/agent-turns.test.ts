@@ -65,6 +65,21 @@ describe('reduceTurn', () => {
     ]);
   });
 
+  it('gives id-less steps unique ids and pairs results with the running step', () => {
+    let t = reduceTurn(turn(), { type: 'step_start', id: '', tool: 'query_logs', input: {} });
+    t = reduceTurn(t, { type: 'step_start', id: '', tool: 'query_logs', input: {} });
+    const ids = t.items.map((item) => (item.kind === 'step' ? item.step.id : ''));
+    expect(new Set(ids).size).toBe(2);
+    t = reduceTurn(t, {
+      type: 'step',
+      step: { tool: 'query_logs', input: {}, output: { n: 1 } },
+    });
+    const steps = t.items.flatMap((item) => (item.kind === 'step' ? [item.step] : []));
+    expect(steps).toHaveLength(2);
+    expect(steps[0].status).toBe('done');
+    expect(steps[1].status).toBe('running');
+  });
+
   it('replaces a running step with its result and marks tool errors', () => {
     let t = reduceTurn(turn(), { type: 'step_start', id: 's', tool: 'query_logs', input: {} });
     t = reduceTurn(t, {

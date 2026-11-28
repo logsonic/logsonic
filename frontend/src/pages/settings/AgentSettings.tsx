@@ -1,12 +1,15 @@
 import {
   Check,
   CheckCircle2,
+  ChevronDown,
+  ChevronRight,
   ExternalLink,
   Eye,
   EyeOff,
   FolderOpen,
   Loader2,
   RefreshCw,
+  TriangleAlert,
   X,
   XCircle,
   Zap,
@@ -36,21 +39,33 @@ import { Input } from '@/components/ui/input';
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover';
 import { useToast } from '@/components/ui/use-toast';
 import {
+  AGENT_PROFILES,
   AGENT_PROVIDERS,
+  MIN_CONTEXT_TOKENS,
+  bigContextCommands,
   editCommand,
   endpointAdvice,
   endpointHost,
+  fetchAgentDetect,
   fetchAgentMCP,
   fetchAgentModels,
   fetchAgentSettings,
+  formatTokens,
+  modelFacts,
+  parseContextTokens,
   pathOS,
   providerInfo,
   saveAgentSettings,
   swapEndpointFormat,
   testAgentEndpoint,
   validAgentEndpoint,
+  type AgentDetectedEndpoint,
   type AgentMCPStatus,
   type AgentModelList,
+  type AgentModelOption,
+  type AgentProfileSetting,
+  type AgentReasoningSetting,
+  AGENT_REASONING,
   type AgentProvider,
   type AgentSettings as AgentSettingsData,
   type AgentSettingsUpdate,
@@ -105,6 +120,26 @@ const STYLE_LABEL: Record<AgentModelList['style'], string> = {
 const envNote = (name: string) =>
   `Set by ${name} when the server started; unset it to change this here.`;
 
+/** One line of what a local server reported about a model, or null. */
+const FactsLine: FC<{ model: AgentModelOption | undefined }> = ({ model }) => {
+  const facts = modelFacts(model);
+  if (!facts) return null;
+  return (
+    <span className="inline-flex flex-wrap items-center" style={{ gap: 8 }}>
+      {facts.tools !== undefined && (
+        <span style={{ color: facts.tools ? 'var(--ls-ok)' : 'var(--ls-err)' }}>
+          {facts.tools ? 'Supports tools' : 'No tool support'}
+        </span>
+      )}
+      {facts.contextWindow !== undefined && (
+        <span style={{ color: facts.smallWindow ? 'var(--ls-warn)' : undefined }}>
+          {formatTokens(facts.contextWindow)} token window
+        </span>
+      )}
+    </span>
+  );
+};
+
 const keySourceLine = (s: AgentSettingsData, endpoint: string): string => {
   switch (s.api_key.source) {
     case 'env':
@@ -156,6 +191,14 @@ const AgentSettings: FC = () => {
   const [modelsLoading, setModelsLoading] = useState(false);
   const [modelsError, setModelsError] = useState<string | null>(null);
   const [pickerOpen, setPickerOpen] = useState(false);
+  const [detected, setDetected] = useState<AgentDetectedEndpoint[] | null>(null);
+  const [detecting, setDetecting] = useState(true);
+  const [profile, setProfile] = useState<AgentProfileSetting>('auto');
+  const [reasoning, setReasoning] = useState<AgentReasoningSetting>('default');
+  const [contextText, setContextText] = useState('');
+  const [advancedOpen, setAdvancedOpen] = useState(false);
+  const [justSaved, setJustSaved] = useState(false);
+  const detectRequest = useRef<AbortController | null>(null);
   const modelsRequest = useRef<AbortController | null>(null);
   const testRequest = useRef<AbortController | null>(null);
 
@@ -165,6 +208,12 @@ const AgentSettings: FC = () => {
     setEndpoint(s.proxy_url.value);
     setModel(s.model.value);
     setApiKey(s.api_key.revealable ? (s.api_key.saved_value ?? '') : '');
+    setProfile(s.profile ?? 'auto');
+    setReasoning(s.reasoning ?? 'default');
+    if (s.reasoning_source === 'env' || s.reasoning === 'off') setAdvancedOpen(true);
+    setContextText(s.context_tokens ? String(s.context_tokens) : '');
+    if (s.profile_source === 'env' || s.context_source === 'env') setAdvancedOpen(true);
+    else if ((s.profile && s.profile !== 'auto') || s.context_tokens) setAdvancedOpen(true);
   };
 
   const check = useCallback(async () => {
@@ -176,6 +225,17 @@ const AgentSettings: FC = () => {
     } finally {
       setChecking(false);
     }
+  }, []);
+
+  const detect = useCallback(async () => {
+    detectRequest.current?.abort();
+    const controller = new AbortController();
+    detectRequest.current = controller;
+    setDetecting(true);
+    const found = await fetchAgentDetect(controller.signal);
+    if (controller.signal.aborted) return;
+    setDetected(found);
+    setDetecting(false);
   }, []);
 
   const loadMcp = useCallback(async () => {
@@ -239,7 +299,8 @@ const AgentSettings: FC = () => {
     void load();
     void check();
     void loadMcp();
-  }, [load, check, loadMcp]);
+    void detect();
+  }, [load, check, loadMcp, detect]);
 
   const loaded = settings !== null;
   const endpointValid = validAgentEndpoint(endpoint, provider);
@@ -262,6 +323,7 @@ const AgentSettings: FC = () => {
     () => () => {
       modelsRequest.current?.abort();
       testRequest.current?.abort();
+      detectRequest.current?.abort();
     },
     []
   );
@@ -284,7 +346,20 @@ const AgentSettings: FC = () => {
   const keyRevealable = settings?.api_key.revealable === true;
   const savedKey = keyRevealable ? (settings?.api_key.saved_value ?? '') : '';
   const savedHost = settings?.api_key.saved_host ?? '';
+  const profileFromEnv = settings?.profile_source === 'env';
+  const contextFromEnv = settings?.context_source === 'env';
+  const reasoningFromEnv = settings?.reasoning_source === 'env';
+  // Prompt size and context window exist only on a server that knows them.
+  const hasAdvanced = settings?.profile !== undefined || settings?.context_tokens !== undefined;
+  const contextTokens = parseContextTokens(contextText);
   const host = endpointHost(endpoint);
+  const selectedModel =
+    listed?.models.find((m) => m.id === model.trim()) ??
+    detected?.find((e) => e.url === endpoint.trim())?.models.find((m) => m.id === model.trim());
+  const selectedFacts = modelFacts(selectedModel);
+  const bigCtx = selectedFacts?.smallWindow
+    ? bigContextCommands(model, pathOS(settings?.path ?? ''))
+    : null;
   const info = providerInfo(provider);
   const advice = endpointAdvice(endpoint, provider);
 
@@ -314,14 +389,33 @@ const AgentSettings: FC = () => {
     if (!urlFromEnv && (providerChanged || endpoint.trim() !== settings.proxy_url.value))
       update.proxy_url = endpoint.trim();
     if (!modelFromEnv && model.trim() !== settings.model.value) update.model = model.trim();
+    if (hasAdvanced) {
+      if (!profileFromEnv && profile !== (settings.profile ?? 'auto')) update.profile = profile;
+      if (
+        settings.reasoning !== undefined &&
+        !reasoningFromEnv &&
+        reasoning !== (settings.reasoning ?? 'default')
+      )
+        update.reasoning = reasoning;
+      if (
+        !contextFromEnv &&
+        contextTokens !== null &&
+        contextTokens !== (settings.context_tokens ?? 0)
+      )
+        update.context_tokens = contextTokens;
+    }
     return { ...update, ...keyUpdate() };
   };
   const changed = settings !== null && Object.keys(buildUpdate()).length > 0;
+  const contextInvalid = contextTokens === null && !contextFromEnv;
+  const testedOk = !!testResult?.result;
 
   const save = async (update: AgentSettingsUpdate, title: string) => {
     setSaving(true);
+    setJustSaved(false);
     try {
       apply(await saveAgentSettings(update));
+      setJustSaved(true);
       toast({ title });
       await check();
     } catch (err) {
@@ -336,7 +430,7 @@ const AgentSettings: FC = () => {
   };
 
   const submit = () => {
-    if (!settings) return;
+    if (!settings || contextInvalid) return;
     void save(buildUpdate(), 'Agent settings saved');
   };
 
@@ -381,6 +475,13 @@ const AgentSettings: FC = () => {
     setProvider(next);
   };
 
+  const chooseDetected = (e: AgentDetectedEndpoint, m: AgentModelOption) => {
+    setProvider(e.provider);
+    setEndpoint(e.url);
+    setModel(m.id);
+  };
+  const detectLocked = providerFromEnv || urlFromEnv || modelFromEnv;
+
   const reveal = () => {
     if (!revealStoragePath()) {
       toast({
@@ -418,7 +519,7 @@ const AgentSettings: FC = () => {
         <form
           onSubmit={(event) => {
             event.preventDefault();
-            if (changed && !saving) submit();
+            if (changed && !saving && !contextInvalid) submit();
           }}
         >
           <div className="flex items-center justify-between" style={rowStyle(true)}>
@@ -449,6 +550,97 @@ const AgentSettings: FC = () => {
               </Button>
             </span>
           </div>
+
+          {detected !== null || detecting ? (
+            <div style={rowStyle(false)} data-testid="agent-local-setup">
+              <div className="flex items-center justify-between" style={{ gap: 8 }}>
+                <span style={label} id="agent-local-label">
+                  Use a local model
+                </span>
+                <Button
+                  type="button"
+                  size="icon"
+                  variant="ghost"
+                  aria-label="Look for local models again"
+                  title="Look for Ollama or LM Studio again"
+                  onClick={() => void detect()}
+                  disabled={detecting}
+                >
+                  <RefreshCw size={13} className={detecting ? 'animate-spin' : undefined} />
+                </Button>
+              </div>
+              {detecting && !detected ? (
+                <div style={{ ...note, marginTop: 6 }}>Looking for Ollama or LM Studio…</div>
+              ) : detected && detected.length > 0 ? (
+                <div aria-labelledby="agent-local-label">
+                  {detected.map((e) => (
+                    <div key={e.url} style={{ marginTop: 8 }}>
+                      <div style={note}>
+                        {e.name} is running at{' '}
+                        <span className="ls-mono-inline">{endpointHost(e.url)}</span>.
+                        {e.models.length === 0 &&
+                          ' It has no models yet. In a terminal, run ollama pull lfm3:1.7b.'}
+                      </div>
+                      <ul style={{ margin: '4px 0 0', padding: 0, listStyle: 'none' }}>
+                        {e.models.map((m) => {
+                          const selected =
+                            endpoint.trim() === e.url &&
+                            model.trim() === m.id &&
+                            provider === e.provider;
+                          return (
+                            <li
+                              key={m.id}
+                              className="flex items-center justify-between"
+                              style={{ gap: 8, padding: '4px 0', fontSize: 12.5 }}
+                            >
+                              <span style={{ minWidth: 0 }}>
+                                <span
+                                  style={{
+                                    fontFamily: 'var(--ls-font-mono)',
+                                    wordBreak: 'break-all',
+                                  }}
+                                >
+                                  {m.id}
+                                </span>{' '}
+                                <span style={note}>
+                                  <FactsLine model={m} />
+                                </span>
+                              </span>
+                              <Button
+                                type="button"
+                                size="sm"
+                                variant="outline"
+                                aria-label={`Use ${m.id}`}
+                                disabled={disabled || detectLocked || selected}
+                                title={
+                                  detectLocked
+                                    ? 'An environment variable sets the connection'
+                                    : `Fill the format, endpoint and model for ${m.id}`
+                                }
+                                onClick={() => chooseDetected(e, m)}
+                              >
+                                {selected ? 'Selected' : 'Use this'}
+                              </Button>
+                            </li>
+                          );
+                        })}
+                      </ul>
+                    </div>
+                  ))}
+                  <div style={{ ...note, marginTop: 6 }}>
+                    Using one fills the format, endpoint and model below. Test it, then save.
+                  </div>
+                </div>
+              ) : (
+                <div style={{ ...note, marginTop: 6 }} data-testid="agent-local-none">
+                  No local model server found. Install Ollama from ollama.com/download, then run{' '}
+                  <span className="ls-mono-inline">ollama pull lfm3:1.7b</span> in a terminal.
+                  <br />
+                  Then press the refresh button here; the model appears in this list.
+                </div>
+              )}
+            </div>
+          ) : null}
 
           <div style={rowStyle(false)}>
             <span style={label} id="agent-format-label">
@@ -604,6 +796,11 @@ const AgentSettings: FC = () => {
                               {m.name && m.name !== m.id && (
                                 <span style={{ ...note, marginLeft: 'auto' }}>{m.name}</span>
                               )}
+                              {modelFacts(m) && (
+                                <span style={{ ...note, marginLeft: 'auto' }}>
+                                  <FactsLine model={m} />
+                                </span>
+                              )}
                             </CommandItem>
                           ))}
                         </CommandGroup>
@@ -648,6 +845,53 @@ const AgentSettings: FC = () => {
               )}
             </div>
           </div>
+
+          {selectedFacts && (
+            <div
+              style={{ ...rowStyle(false), paddingTop: 0 }}
+              data-testid="agent-model-facts"
+              role="status"
+            >
+              <div style={{ ...note, marginTop: 0 }}>
+                <FactsLine model={selectedModel} />
+              </div>
+              {selectedFacts.tools === false && (
+                <div
+                  className="flex items-start"
+                  style={{ ...note, gap: 6, marginTop: 6, color: 'var(--ls-err)' }}
+                >
+                  <TriangleAlert size={13} style={{ flexShrink: 0, marginTop: 2 }} />
+                  <span>
+                    {model.trim()} does not support tool calls, so the agent cannot run on it. Pick
+                    a model that lists tools, such as lfm3:1.7b.
+                  </span>
+                </div>
+              )}
+              {selectedFacts.smallWindow && (
+                <div
+                  className="flex items-start"
+                  style={{ ...note, gap: 6, marginTop: 6, color: 'var(--ls-warn)' }}
+                >
+                  <TriangleAlert size={13} style={{ flexShrink: 0, marginTop: 2 }} />
+                  <span>
+                    The window is below {formatTokens(MIN_CONTEXT_TOKENS)} tokens, so requests get
+                    cut short and the agent misbehaves.
+                    {bigCtx
+                      ? ` Make a copy of the model with a 32,768-token window by running these in a terminal, then pick ${bigCtx.name}.`
+                      : ' Make a copy of the model with a 32,768-token window (num_ctx 32768).'}
+                  </span>
+                </div>
+              )}
+              {bigCtx && (
+                <div style={{ marginTop: 8 }}>
+                  <CopyBlock
+                    label={`Create ${bigCtx.name}${EDIT_SHELL[pathOS(settings?.path ?? '')]}`}
+                    value={bigCtx.command}
+                  />
+                </div>
+              )}
+            </div>
+          )}
 
           <div style={rowStyle(false)}>
             <label htmlFor="agent-key" style={label}>
@@ -738,6 +982,136 @@ const AgentSettings: FC = () => {
             </div>
           </div>
 
+          {hasAdvanced && (
+            <div style={rowStyle(false)} data-testid="agent-advanced">
+              <button
+                type="button"
+                className="inline-flex items-center"
+                style={{ gap: 4, ...label, background: 'none', border: 'none', padding: 0 }}
+                aria-expanded={advancedOpen}
+                aria-controls="agent-advanced-body"
+                onClick={() => setAdvancedOpen((v) => !v)}
+              >
+                {advancedOpen ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
+                Advanced
+              </button>
+              {advancedOpen && (
+                <div id="agent-advanced-body">
+                  <div style={{ marginTop: 10 }}>
+                    <span style={label} id="agent-profile-label">
+                      Prompt size
+                    </span>
+                    <div
+                      className="flex"
+                      role="radiogroup"
+                      aria-labelledby="agent-profile-label"
+                      style={{ gap: 6, marginTop: 8 }}
+                    >
+                      {AGENT_PROFILES.map((p) => (
+                        <Button
+                          key={p.id}
+                          type="button"
+                          size="sm"
+                          role="radio"
+                          aria-checked={profile === p.id}
+                          variant={profile === p.id ? 'default' : 'outline'}
+                          disabled={disabled || profileFromEnv}
+                          onClick={() => setProfile(p.id)}
+                        >
+                          {p.name}
+                        </Button>
+                      ))}
+                    </div>
+                    <div style={{ ...note, marginTop: 6 }} data-testid="agent-profile-help">
+                      {profileFromEnv
+                        ? envNote('LOGSONIC_AGENT_PROFILE')
+                        : AGENT_PROFILES.find((p) => p.id === profile)?.help}
+                      {status?.available && (status as { profile?: string }).profile && (
+                        <>
+                          {' '}
+                          The saved connection is using {(status as { profile?: string }).profile}.
+                        </>
+                      )}
+                    </div>
+                  </div>
+                  {settings?.reasoning !== undefined && (
+                    <div style={{ marginTop: 14 }}>
+                      <span style={label} id="agent-reasoning-label">
+                        Thinking
+                      </span>
+                      <div
+                        className="flex"
+                        role="radiogroup"
+                        aria-labelledby="agent-reasoning-label"
+                        style={{ gap: 6, marginTop: 8 }}
+                      >
+                        {AGENT_REASONING.map((r) => (
+                          <Button
+                            key={r.id}
+                            type="button"
+                            size="sm"
+                            role="radio"
+                            aria-checked={reasoning === r.id}
+                            variant={reasoning === r.id ? 'default' : 'outline'}
+                            disabled={disabled || reasoningFromEnv}
+                            onClick={() => setReasoning(r.id)}
+                          >
+                            {r.name}
+                          </Button>
+                        ))}
+                      </div>
+                      <div style={{ ...note, marginTop: 6 }} data-testid="agent-reasoning-help">
+                        {reasoningFromEnv
+                          ? envNote('LOGSONIC_AGENT_REASONING')
+                          : AGENT_REASONING.find((r) => r.id === reasoning)?.help}
+                      </div>
+                    </div>
+                  )}
+                  <div style={{ marginTop: 14 }}>
+                    <label htmlFor="agent-context" style={label}>
+                      Context window (tokens)
+                    </label>
+                    <Input
+                      id="agent-context"
+                      type="number"
+                      inputMode="numeric"
+                      min={0}
+                      step={1024}
+                      value={contextText}
+                      onChange={(e) => setContextText(e.target.value)}
+                      disabled={disabled || contextFromEnv}
+                      placeholder="Detect"
+                      aria-invalid={contextInvalid}
+                      style={{ marginTop: 8, maxWidth: 200 }}
+                    />
+                    <div
+                      style={{
+                        ...note,
+                        marginTop: 6,
+                        color: contextInvalid ? 'var(--ls-err)' : undefined,
+                      }}
+                    >
+                      {contextFromEnv
+                        ? envNote('LOGSONIC_AGENT_CONTEXT')
+                        : contextInvalid
+                          ? 'Enter a whole number of tokens, or leave it empty to detect.'
+                          : 'Leave empty to detect. Set it when the server does not report its window; it tells LogSonic how much to send, and does not change the server.'}
+                      {!contextFromEnv &&
+                      (status as { context_window?: number } | null)?.context_window ? (
+                        <>
+                          {' '}
+                          The saved connection reports{' '}
+                          {formatTokens((status as { context_window: number }).context_window)}{' '}
+                          tokens.
+                        </>
+                      ) : null}
+                    </div>
+                  </div>
+                </div>
+              )}
+            </div>
+          )}
+
           <div style={rowStyle(false)}>
             <div className="flex items-center justify-between" style={{ gap: 8 }}>
               <span style={note}>
@@ -748,7 +1122,7 @@ const AgentSettings: FC = () => {
                 <Button
                   type="button"
                   size="sm"
-                  variant="outline"
+                  variant={testedOk && changed ? 'ghost' : 'outline'}
                   disabled={disabled || testing || !endpointValid || !model.trim()}
                   title={
                     !endpointValid
@@ -762,11 +1136,35 @@ const AgentSettings: FC = () => {
                   {testing ? <Loader2 size={13} className="animate-spin" /> : <Zap size={13} />}
                   {testing ? 'Testing…' : 'Test'}
                 </Button>
-                <Button type="submit" size="sm" disabled={!changed || saving}>
+                <Button
+                  type="submit"
+                  size="sm"
+                  disabled={!changed || saving || contextInvalid}
+                  data-next={testedOk && changed ? 'true' : undefined}
+                  style={
+                    testedOk && changed
+                      ? {
+                          boxShadow:
+                            '0 0 0 2px var(--ls-bg-1, transparent), 0 0 0 4px var(--ls-accent)',
+                        }
+                      : undefined
+                  }
+                >
                   {saving ? 'Saving…' : 'Save'}
                 </Button>
               </div>
             </div>
+            {justSaved && !changed && (
+              <div
+                role="status"
+                data-testid="agent-saved-note"
+                className="flex items-start"
+                style={{ ...note, gap: 6, marginTop: 8, color: 'var(--ls-ok)' }}
+              >
+                <CheckCircle2 size={13} style={{ flexShrink: 0, marginTop: 2 }} />
+                <span>Saved. The agent dock uses the new settings on your next question.</span>
+              </div>
+            )}
             {testResult && (
               <div
                 role="status"
@@ -788,7 +1186,7 @@ const AgentSettings: FC = () => {
                   {testResult.result
                     ? `Works: ${testResult.result.model} at ${testResult.result.host} answered in ${testResult.result.latency_ms} ms${
                         testResult.result.reply ? ` ("${testResult.result.reply}")` : ''
-                      }.${changed ? ' Save to use these settings.' : ''}`
+                      }.${changed ? ' Next, press Save to keep these settings.' : ''}`
                     : testResult.error}
                 </span>
               </div>

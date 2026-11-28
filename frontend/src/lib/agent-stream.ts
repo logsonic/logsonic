@@ -13,6 +13,33 @@ export type AgentWireStep = {
   input: Record<string, unknown>;
   output?: unknown;
   is_error?: boolean;
+  /** Tool wall time in milliseconds (newer servers). */
+  ms?: number;
+};
+
+/** Per-turn totals a newer server attaches to done and error events. */
+export type AgentRunStats = {
+  rounds?: number;
+  tool_calls?: number;
+  input_tokens?: number;
+  output_tokens?: number;
+  model_ms?: number;
+  tool_ms?: number;
+  elapsed_ms?: number;
+  context_tokens?: number;
+  context_window?: number;
+  profile?: string;
+};
+
+/** Figures or identifiers in the answer that no tool result of the turn contains. */
+export type AgentGrounding = { checked: number; unverified: string[] };
+
+export type AgentContextInfo = {
+  sources?: number;
+  rows?: number;
+  ui_connected?: boolean;
+  profile?: string;
+  context_window?: number;
 };
 
 export type AgentStreamEvent =
@@ -26,8 +53,20 @@ export type AgentStreamEvent =
     }
   | { type: 'step_start'; id: string; tool: string; input: Record<string, unknown> }
   | { type: 'step'; step: AgentWireStep }
-  | { type: 'done'; answer: string; steps: AgentWireStep[] }
-  | { type: 'error'; error: string; steps: AgentWireStep[] };
+  | {
+      type: 'done';
+      answer: string;
+      steps: AgentWireStep[];
+      stats?: AgentRunStats;
+      grounding?: AgentGrounding;
+      partial?: boolean;
+    }
+  | { type: 'error'; error: string; steps: AgentWireStep[]; stats?: AgentRunStats }
+  | ({ type: 'context' } & AgentContextInfo)
+  | { type: 'round'; round: number; max_rounds?: number }
+  | { type: 'thinking'; round: number; delta: string }
+  | { type: 'usage'; round: number; input_tokens: number; output_tokens: number; ms: number }
+  | { type: 'notice'; kind: string; message: string };
 
 export type AgentMessage = { role: 'user' | 'assistant'; content: string };
 
@@ -42,12 +81,58 @@ export type AgentStatus = {
   reason?: string;
   error?: string;
   mcp?: AgentMCPSummary;
+  /** Newer servers: the resolved tool profile and the model's context window (0 unknown). */
+  profile?: string;
+  context_window?: number;
 };
 
 const asObject = (value: unknown): Record<string, unknown> =>
   value && typeof value === 'object' ? (value as Record<string, unknown>) : {};
 
-const asSteps = (value: unknown): AgentWireStep[] => (Array.isArray(value) ? value : []);
+const asSteps = (value: unknown): AgentWireStep[] =>
+  Array.isArray(value)
+    ? value.filter(
+        (step): step is AgentWireStep =>
+          Boolean(step) && typeof step === 'object' && typeof step.tool === 'string'
+      )
+    : [];
+
+/** A finite, non-negative number or undefined. */
+const num = (value: unknown): number | undefined =>
+  typeof value === 'number' && Number.isFinite(value) && value >= 0 ? value : undefined;
+
+const STAT_KEYS = [
+  'rounds',
+  'tool_calls',
+  'input_tokens',
+  'output_tokens',
+  'model_ms',
+  'tool_ms',
+  'elapsed_ms',
+  'context_tokens',
+  'context_window',
+] as const;
+
+const asStats = (value: unknown): AgentRunStats | undefined => {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return undefined;
+  const data = value as Record<string, unknown>;
+  const stats: AgentRunStats = {};
+  for (const key of STAT_KEYS) {
+    const n = num(data[key]);
+    if (n !== undefined) stats[key] = n;
+  }
+  if (typeof data.profile === 'string') stats.profile = data.profile;
+  return Object.keys(stats).length ? stats : undefined;
+};
+
+const asGrounding = (value: unknown): AgentGrounding | undefined => {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return undefined;
+  const data = value as Record<string, unknown>;
+  const unverified = Array.isArray(data.unverified)
+    ? data.unverified.filter((item): item is string => typeof item === 'string' && !!item.trim())
+    : [];
+  return { checked: num(data.checked) ?? 0, unverified: unverified.slice(0, 8) };
+};
 
 export const parseAgentEvent = (name: string, raw: string): AgentStreamEvent | null => {
   let data: Record<string, unknown>;
@@ -86,14 +171,63 @@ export const parseAgentEvent = (name: string, raw: string): AgentStreamEvent | n
         input: asObject(data.input),
       };
     case 'step':
+      if (typeof data.tool !== 'string') return null;
       return { type: 'step', step: data as unknown as AgentWireStep };
-    case 'done':
-      return { type: 'done', answer: String(data.answer ?? ''), steps: asSteps(data.steps) };
-    case 'error':
-      return {
+    case 'done': {
+      const event: AgentStreamEvent = {
+        type: 'done',
+        answer: String(data.answer ?? ''),
+        steps: asSteps(data.steps),
+      };
+      const stats = asStats(data.stats);
+      const grounding = asGrounding(data.grounding);
+      if (stats) event.stats = stats;
+      if (grounding) event.grounding = grounding;
+      if (data.partial === true) event.partial = true;
+      return event;
+    }
+    case 'error': {
+      const event: AgentStreamEvent = {
         type: 'error',
         error: String(data.error ?? 'The agent request failed.'),
         steps: asSteps(data.steps),
+      };
+      const stats = asStats(data.stats);
+      if (stats) event.stats = stats;
+      return event;
+    }
+    case 'context':
+      return {
+        type: 'context',
+        sources: num(data.sources),
+        rows: num(data.rows),
+        ui_connected: typeof data.ui_connected === 'boolean' ? data.ui_connected : undefined,
+        profile: typeof data.profile === 'string' ? data.profile : undefined,
+        context_window: num(data.context_window),
+      };
+    case 'round':
+      return {
+        type: 'round',
+        round: num(data.round) ?? 0,
+        max_rounds: num(data.max_rounds) || undefined,
+      };
+    case 'thinking':
+      if (typeof data.delta !== 'string') return null;
+      return { type: 'thinking', round: num(data.round) ?? 0, delta: data.delta };
+    case 'usage':
+      return {
+        type: 'usage',
+        round: num(data.round) ?? 0,
+        input_tokens: num(data.input_tokens) ?? 0,
+        output_tokens: num(data.output_tokens) ?? 0,
+        ms: num(data.ms) ?? 0,
+      };
+    case 'notice':
+      if (typeof data.message !== 'string' || !data.message.trim()) return null;
+      return {
+        type: 'notice',
+        kind: typeof data.kind === 'string' ? data.kind : 'info',
+        message: data.message.trim().slice(0, 300),
       };
     default:
       return null;

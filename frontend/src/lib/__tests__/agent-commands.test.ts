@@ -3,20 +3,26 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   addFilterClause,
   applyAgentCommand,
+  buildAck,
+  buildErrorAck,
+  clipCell,
+  compactUIState,
   removeFilterClauses,
   snapshotUIState,
   splitQuery,
+  visibleSummary,
+  waitForSearch,
 } from '@/lib/agent-commands';
+import { createWorkspace, getWorkspace, listWorkspaces } from '@/lib/api-client';
 import { useAgentStore } from '@/stores/useAgentStore';
+import { useColorRuleStore } from '@/stores/useColorRuleStore';
 import { useFacetStore } from '@/stores/useFacetStore';
 import { useLogResultStore } from '@/stores/useLogResultStore';
+import { useSavedQueryDraftStore } from '@/stores/useSavedQueryDraftStore';
 import { useSearchQueryParamsStore } from '@/stores/useSearchQueryParams';
 import { useSidebarStore } from '@/stores/useSidebarStore';
 import { useSystemInfoStore } from '@/stores/useSystemInfoStore';
 import { useWorkspaceStore } from '@/stores/useWorkspaceStore';
-import { useColorRuleStore } from '@/stores/useColorRuleStore';
-import { useSavedQueryDraftStore } from '@/stores/useSavedQueryDraftStore';
-import { createWorkspace, getWorkspace, listWorkspaces } from '@/lib/api-client';
 
 vi.mock('@/lib/api-client', () => ({
   getWorkspace: vi.fn(),
@@ -153,20 +159,21 @@ describe('applyAgentCommand', () => {
     expect(useSearchQueryParamsStore.getState().searchQuery).toBe('');
   });
 
-  it('set/show/hide columns keep mandatory columns and warn on unknowns', async () => {
+  it('set/show/hide columns keep mandatory columns and leave out unknowns', async () => {
     let res = await run('set_columns', { columns: ['level', 'bogus'] });
-    expect(useSearchQueryParamsStore.getState().selectedColumns).toEqual([
-      'timestamp',
-      'level',
-      'bogus',
-    ]);
-    expect(res.warnings[0]).toMatch(/bogus/);
+    expect(useSearchQueryParamsStore.getState().selectedColumns).toEqual(['timestamp', 'level']);
+    expect(res.warnings[0]).toMatch(/unknown column "bogus" was left out/);
+
+    // Only unknown names: fail and keep the current selection.
+    await expect(run('set_columns', { columns: ['mesage'] })).rejects.toThrow(
+      /no column matched.*selection was not changed/
+    );
+    expect(useSearchQueryParamsStore.getState().selectedColumns).toEqual(['timestamp', 'level']);
 
     await run('show_columns', { columns: 'status,level' });
     expect(useSearchQueryParamsStore.getState().selectedColumns).toEqual([
       'timestamp',
       'level',
-      'bogus',
       'status',
     ]);
 
@@ -226,10 +233,13 @@ describe('applyAgentCommand', () => {
     const original = useSystemInfoStore.getState().refreshSystemInfo;
     useSystemInfoStore.setState({ refreshSystemInfo: refresh });
     try {
-      const res = await run('set_sources', { sources: ['Apache_2k.log', 'missing'] });
+      await expect(run('set_sources', { sources: ['Apache_2k.log', 'missing'] })).rejects.toThrow(
+        /unknown source "missing"; available sources: nginx, Apache_2k.log/
+      );
       expect(refresh).toHaveBeenCalledWith(true);
-      expect(useSearchQueryParamsStore.getState().sources).toEqual(['Apache_2k.log', 'missing']);
-      expect(res.warnings).toEqual(['unknown sources: missing']);
+      const res = await run('set_sources', { sources: ['Apache_2k.log'] });
+      expect(useSearchQueryParamsStore.getState().sources).toEqual(['Apache_2k.log']);
+      expect(res.warnings).toEqual([]);
 
       refresh.mockClear();
       await run('set_sources', { sources: ['nginx'] });
@@ -345,18 +355,16 @@ describe('snapshotUIState', () => {
         visualization: { type: 'logs' },
       })),
     });
-    useColorRuleStore
-      .getState()
-      .setRules(
-        Array.from({ length: 100 }, (_, i) => ({
-          id: String(i),
-          field: 'message',
-          operator: 'contains',
-          value: 'x'.repeat(500),
-          color: 'red',
-          enabled: true,
-        }))
-      );
+    useColorRuleStore.getState().setRules(
+      Array.from({ length: 100 }, (_, i) => ({
+        id: String(i),
+        field: 'message',
+        operator: 'contains',
+        value: 'x'.repeat(500),
+        color: 'red',
+        enabled: true,
+      }))
+    );
     const snap = snapshotUIState('/');
     expect(JSON.stringify(snap.workspaces).length).toBeLessThan(9000);
     expect(snap.workspaces.truncated).toBe(true);
@@ -425,5 +433,309 @@ describe('workspace and viewer commands', () => {
       saved_queries: [{ id: 'q1' }],
     });
     expect(useWorkspaceStore.getState().activeWorkspaceId).toBe('new');
+  });
+});
+
+describe('lenient arguments', () => {
+  const withSources = async (names: string[], fn: () => Promise<void>) => {
+    useSystemInfoStore.setState({ systemInfo: { storage_info: { source_names: names } } });
+    try {
+      await fn();
+    } finally {
+      useSystemInfoStore.setState({ systemInfo: null });
+    }
+  };
+
+  it('reads booleans sent as strings', async () => {
+    const nonce = useSearchQueryParamsStore.getState().searchNonce;
+    const res = await run('add_filter', {
+      field: 'level',
+      value: 'error',
+      exclude: 'true',
+      run: 'false',
+    });
+    expect(useSearchQueryParamsStore.getState().searchQuery).toBe('-level:"error"');
+    expect(useSearchQueryParamsStore.getState().searchNonce).toBe(nonce);
+    expect(res.searched).toBe(false);
+    useSearchQueryParamsStore.setState({ searchQuery: 'timeout +level:"error"' });
+    await run('clear_filters', { keep_text: 'yes' });
+    expect(useSearchQueryParamsStore.getState().searchQuery).toBe('timeout');
+    await run('set_viewer_options', { column_locked: 'true' });
+    expect(useSearchQueryParamsStore.getState().isColumnLocked).toBe(true);
+    await expect(
+      run('add_filter', { field: 'level', value: 'x', exclude: 'sometimes' })
+    ).rejects.toThrow(/exclude must be true or false/);
+  });
+
+  it('closes the sidebar for open:"false" and reports the sidebar in details', async () => {
+    const unsub = useSidebarStore.subscribe((st) => {
+      if (st.pending) {
+        const req = st.pending;
+        st.clearPending();
+        st.setCurrent(req.panel, req.open);
+      }
+    });
+    try {
+      const res = await run('set_sidebar', { panel: 'sources', open: 'false' });
+      expect(useSidebarStore.getState().current.open).toBe(false);
+      expect(res.details?.sidebar).toEqual(useSidebarStore.getState().current);
+      await expect(run('set_sidebar', { panel: 'sources' })).rejects.toThrow(/open is required/);
+    } finally {
+      unsub();
+    }
+  });
+
+  it('accepts numeric strings for widths and pages', async () => {
+    await run('set_column_widths', { widths: { message: '600', level: '120px' } });
+    expect(useSearchQueryParamsStore.getState().columnWidths).toMatchObject({
+      message: 600,
+      level: 120,
+    });
+    await run('set_page', { page: '2', page_size: '50' });
+    expect(useSearchQueryParamsStore.getState().pageSize).toBe(50);
+  });
+
+  it('resolves a source by stem and case, and says so', async () => {
+    await withSources(['payments.jsonl', 'gateway.jsonl'], async () => {
+      const res = await run('set_sources', { sources: ['Payments'] });
+      expect(useSearchQueryParamsStore.getState().sources).toEqual(['payments.jsonl']);
+      expect(res.warnings).toEqual(['read source "Payments" as "payments.jsonl"']);
+    });
+  });
+
+  it('fails an ambiguous or unknown source and lists the available ones', async () => {
+    await withSources(['payments.jsonl', 'gateway.jsonl'], async () => {
+      useSearchQueryParamsStore.setState({ sources: ['gateway.jsonl'] });
+      await expect(run('set_sources', { sources: 'jsonl' })).rejects.toThrow(
+        /source "jsonl" matches payments.jsonl, gateway.jsonl; available sources: payments.jsonl, gateway.jsonl/
+      );
+      await expect(run('set_sources', { sources: ['billing'] })).rejects.toThrow(
+        /unknown source "billing"/
+      );
+      // Nothing was applied.
+      expect(useSearchQueryParamsStore.getState().sources).toEqual(['gateway.jsonl']);
+    });
+  });
+
+  it('passes source names through with a warning when no source list is known', async () => {
+    useSystemInfoStore.setState({ systemInfo: null });
+    const res = await run('set_sources', { sources: ['payments'] });
+    expect(useSearchQueryParamsStore.getState().sources).toEqual(['payments']);
+    expect(res.warnings[0]).toMatch(/not checked/);
+  });
+
+  it('reads relative time spellings and absolute times without a zone', async () => {
+    let res = await run('set_time', { relative: 'last hour' });
+    expect(useSearchQueryParamsStore.getState().relativeValue).toBe('last-60-minutes');
+    expect(res.warnings[0]).toMatch(/as last-60-minutes/);
+
+    res = await run('set_time', { relative: '2h', start: 'x' });
+    let s = useSearchQueryParamsStore.getState();
+    expect([s.relativeValue, s.customRelativeCount, s.customRelativeUnit]).toEqual([
+      'custom',
+      2,
+      'hours',
+    ]);
+    expect(res.warnings[1]).toMatch(/ignored start\/end/);
+    expect(snapshotUIState('/').time.relative).toBe('last 2 hours');
+
+    res = await run('set_time', { start: '2026-10-28 10:00', end: '2026-10-28' });
+    s = useSearchQueryParamsStore.getState();
+    expect(s.UTCTimeSinceMs).toBe(Date.parse('2026-10-28T10:00:00Z'));
+    expect(s.UTCTimeToMs).toBe(Date.parse('2026-10-28T23:59:59.999Z'));
+    expect(res.warnings.join(' ')).toMatch(/assumed UTC/);
+  });
+
+  it('normalises a quoted query with single-quoted values', async () => {
+    const res = await run('set_query', { query: '"level:\'ERROR\'"\n' });
+    expect(useSearchQueryParamsStore.getState().searchQuery).toBe('level:"ERROR"');
+    expect(res.warnings).toEqual([
+      'removed line breaks from the query',
+      'removed the quotes around the whole query',
+      'changed single-quoted values to double quotes',
+    ]);
+  });
+
+  it('resolves filter fields and columns case-insensitively and suggests close names', async () => {
+    let res = await run('add_filter', { field: 'Level', value: "'ERROR'" });
+    expect(useSearchQueryParamsStore.getState().searchQuery).toBe('+level:"ERROR"');
+    expect(res.warnings).toContain('read field "Level" as "level"');
+    res = await run('add_filter', { field: 'stat', value: '500' });
+    expect(res.warnings).toContain('read field "stat" as "status"');
+    res = await run('add_filter', { field: 'stauts', value: '1', run: false });
+    expect(res.warnings.join(' ')).toMatch(/may match nothing; closest: status/);
+    await run('remove_filter', { field: 'stauts' });
+    res = await run('set_columns', { columns: ['Message', 'mesage'] });
+    expect(useSearchQueryParamsStore.getState().selectedColumns).toEqual(['timestamp', 'message']);
+    expect(res.warnings.join(' ')).toMatch(
+      /unknown column "mesage" was left out; closest: message/
+    );
+    res = await run('remove_filter', { field: 'LEVEL' });
+    expect(useSearchQueryParamsStore.getState().searchQuery).toBe('+status:500');
+  });
+
+  it('rejects sorting by an unknown field with suggestions', async () => {
+    await expect(run('set_sort', { field: 'stauts' })).rejects.toThrow(
+      /cannot sort by unknown field stauts; closest: status/
+    );
+    await run('set_sort', { field: 'Status', order: 'ASC' });
+    const s = useSearchQueryParamsStore.getState();
+    expect([s.sortBy, s.sortOrder]).toEqual(['status', 'asc']);
+  });
+});
+
+describe('compact acknowledgements', () => {
+  it('leaves out workspaces, styling and options, clips cells and caps columns', () => {
+    useSearchQueryParamsStore.setState({
+      availableColumns: Array.from({ length: 40 }, (_, i) => `c${i}`),
+      selectedColumns: ['timestamp', 'message'],
+      resultCount: 9,
+      hasSearched: true,
+    });
+    useLogResultStore.setState({
+      logData: {
+        logs: Array.from({ length: 6 }, () => ({ timestamp: 't', message: 'x'.repeat(500) })),
+      } as never,
+    });
+    const snap = compactUIState('/');
+    expect(Object.keys(snap)[0]).toBe('visible');
+    expect(snap).not.toHaveProperty('workspaces');
+    expect(snap).not.toHaveProperty('color_rules');
+    expect(snap).not.toHaveProperty('available_options');
+    expect(snap).not.toHaveProperty('workspace_format');
+    expect(snap.columns.available).toHaveLength(30);
+    expect(snap.columns.available_count).toBe(40);
+    expect(snap.preview_rows).toHaveLength(3);
+    expect(String(snap.preview_rows[0].message).length).toBeLessThan(200);
+    expect(snap.result_count).toBe(9);
+    expect(snap.visible).toEqual({
+      rows_total: 9,
+      rows_on_page: 6,
+      empty: false,
+      still_loading: false,
+    });
+  });
+
+  it('clips long strings and objects only', () => {
+    expect(clipCell(42)).toBe(42);
+    expect(clipCell('short')).toBe('short');
+    expect(clipCell('y'.repeat(300))).toMatch(/\[clipped, 300 chars\]$/);
+    expect(clipCell({ a: 'z'.repeat(300) })).toMatch(/clipped/);
+  });
+
+  it('acks a failed search as an error, not a success', () => {
+    useSearchQueryParamsStore.setState({ hasSearched: true, resultCount: 12 });
+    useLogResultStore.setState({ error: 'parse error near level:', logData: null });
+    const ack = buildAck(
+      { id: 'c1', type: 'set_query', args: { query: 'level:' } },
+      { warnings: [], searched: true },
+      '/',
+      'finished'
+    );
+    expect(ack.ok).toBe(false);
+    expect(ack.error).toMatch(/^the search failed: parse error near level:/);
+    expect(ack.state.visible).toMatchObject({ rows_total: null, error: 'parse error near level:' });
+  });
+
+  it('does not fail a command whose search never ran because of an older error', () => {
+    useSearchQueryParamsStore.setState({ hasSearched: true });
+    useLogResultStore.setState({ error: 'old parse error' });
+    const ack = buildAck(
+      { id: 's', type: 'set_sort' },
+      { warnings: [], searched: true },
+      '/',
+      'not_started'
+    );
+    expect(ack.ok).toBe(true);
+    expect(ack.warnings?.[0]).toBe(
+      'the table still shows an error from an earlier search: old parse error'
+    );
+  });
+
+  it('confirms widths and viewer options in the compact ack', async () => {
+    let res = await run('set_column_widths', { widths: { message: 500 } });
+    expect(res.details?.column_widths).toMatchObject({ message: 500 });
+    res = await run('set_viewer_options', { timezone: 'Europe/Zurich' });
+    expect(res.details).toMatchObject({ timezone: 'Europe/Zurich', column_locked: false });
+  });
+
+  it('warns about 0 rows, a running search and a search that never started', () => {
+    useSearchQueryParamsStore.setState({
+      hasSearched: true,
+      resultCount: 0,
+      searchQuery: '+level:"x"',
+    });
+    const cmd = { id: 'c', type: 'add_filter' };
+    let ack = buildAck(cmd, { warnings: ['note'], searched: true }, '/', 'finished');
+    expect(ack.ok).toBe(true);
+    expect(ack.warnings?.[0]).toMatch(/^the filter matched 0 rows/);
+    expect(ack.warnings?.[1]).toBe('note');
+    expect(ack.state.visible).toMatchObject({ empty: true, rows_total: 0 });
+
+    ack = buildAck(cmd, { warnings: [], searched: true }, '/', 'timeout');
+    expect(ack.warnings?.[0]).toMatch(/still running; counts may be stale/);
+    expect(ack.state.visible).toMatchObject({ still_loading: true, empty: false });
+
+    useSearchQueryParamsStore.setState({ resultCount: 4 });
+    ack = buildAck(cmd, { warnings: [], searched: true }, '/', 'not_started');
+    expect(ack.warnings).toEqual([
+      'no new search started; the counts may describe the previous search',
+    ]);
+
+    ack = buildAck({ id: 'g', type: 'get_state' }, { warnings: [], searched: false }, '/');
+    expect(ack.warnings).toBeUndefined();
+  });
+
+  it('returns the full state for get_state, list_workspaces and verbose:true', async () => {
+    const full = buildAck({ id: 'g', type: 'get_state' }, await run('get_state'), '/');
+    expect(full.state).toHaveProperty('workspaces');
+    expect(full.state).toHaveProperty('available_options');
+    const verbose = buildAck(
+      { id: 'v', type: 'set_page', args: { verbose: 'true' } },
+      { warnings: [], searched: false },
+      '/'
+    );
+    expect(verbose.state).toHaveProperty('color_rules');
+    const compact = buildAck({ id: 'p', type: 'set_page' }, { warnings: [], searched: false }, '/');
+    expect(compact.state).not.toHaveProperty('workspaces');
+  });
+
+  it('acks a rejected command with the message and the compact state', () => {
+    const ack = buildErrorAck({ id: 'e', type: 'set_time' }, new Error('bad'), '/');
+    expect(ack).toMatchObject({ id: 'e', ok: false, error: 'bad' });
+    expect(ack.state).toHaveProperty('visible');
+  });
+
+  it('reports no rows before the first search', () => {
+    expect(visibleSummary()).toEqual({
+      rows_total: null,
+      rows_on_page: 0,
+      empty: false,
+      still_loading: false,
+    });
+  });
+});
+
+describe('waitForSearch', () => {
+  it('says whether the search finished, never started or timed out', async () => {
+    vi.useFakeTimers();
+    try {
+      let p = waitForSearch(400, 1000);
+      useLogResultStore.getState().setLoading(true);
+      useLogResultStore.getState().setLoading(false);
+      await expect(p).resolves.toBe('finished');
+
+      p = waitForSearch(400, 1000);
+      vi.advanceTimersByTime(401);
+      await expect(p).resolves.toBe('not_started');
+
+      p = waitForSearch(400, 1000);
+      useLogResultStore.getState().setLoading(true);
+      vi.advanceTimersByTime(1401);
+      await expect(p).resolves.toBe('timeout');
+      useLogResultStore.getState().setLoading(false);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

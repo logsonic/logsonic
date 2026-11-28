@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -10,6 +10,7 @@ const api = vi.hoisted(() => ({
   fetchAgentSettings: vi.fn(),
   saveAgentSettings: vi.fn(),
   fetchAgentMCP: vi.fn(),
+  fetchAgentDetect: vi.fn(),
   fetchAgentModels: vi.fn(),
   testAgentEndpoint: vi.fn(),
 }));
@@ -94,6 +95,7 @@ describe('AgentSettings', () => {
     vi.clearAllMocks();
     api.fetchAgentSettings.mockResolvedValue(settings());
     api.fetchAgentMCP.mockResolvedValue(mcp());
+    api.fetchAgentDetect.mockResolvedValue(null);
     stream.fetchAgentStatus.mockResolvedValue({ available: true, model: 'claude-sonnet-5-5' });
     api.fetchAgentModels.mockResolvedValue({
       models: [
@@ -371,5 +373,150 @@ describe('AgentSettings', () => {
     );
     renderPage();
     expect(await screen.findByText(/rejected the API key/, {}, { timeout: 3000 })).toBeTruthy();
+  });
+
+  describe('local model setup', () => {
+    const ollama = (models: unknown[]) => [
+      {
+        name: 'Ollama',
+        provider: 'openai',
+        url: 'http://localhost:11434/v1/chat/completions',
+        models,
+      },
+    ];
+
+    it('hides the quick setup when the server has no detect route', async () => {
+      renderPage();
+      await screen.findByDisplayValue('https://api.anthropic.com/v1/messages');
+      expect(screen.queryByTestId('agent-local-setup')).toBeNull();
+      expect(screen.queryByTestId('agent-advanced')).toBeNull();
+    });
+
+    it('fills format, endpoint and model from a detected model without saving', async () => {
+      api.fetchAgentDetect.mockResolvedValue(
+        ollama([{ id: 'lfm3:1.7b', tools: true, context_window: 32768 }])
+      );
+      renderPage();
+      fireEvent.click(await screen.findByRole('button', { name: 'Use lfm3:1.7b' }));
+      expect(screen.getByLabelText('Endpoint URL')).toHaveProperty(
+        'value',
+        'http://localhost:11434/v1/chat/completions'
+      );
+      expect(screen.getByLabelText('Model')).toHaveProperty('value', 'lfm3:1.7b');
+      expect(
+        screen.getByRole('radio', { name: 'OpenAI compatible' }).getAttribute('aria-checked')
+      ).toBe('true');
+      expect(screen.getAllByText(/Supports tools/).length).toBeGreaterThan(0);
+      expect(screen.getAllByText(/32,768 token window/).length).toBeGreaterThan(0);
+      expect(api.saveAgentSettings).not.toHaveBeenCalled();
+    });
+
+    it('explains how to start a server when none answers', async () => {
+      api.fetchAgentDetect.mockResolvedValue([]);
+      renderPage();
+      const none = await screen.findByTestId('agent-local-none');
+      expect(none.textContent).toContain('ollama pull lfm3:1.7b');
+    });
+
+    it('warns that a model without tools cannot run the agent', async () => {
+      api.fetchAgentDetect.mockResolvedValue(
+        ollama([{ id: 'gemma:2b', tools: false, context_window: 32768 }])
+      );
+      renderPage();
+      fireEvent.click(await screen.findByRole('button', { name: 'Use gemma:2b' }));
+      const facts = await screen.findByTestId('agent-model-facts');
+      expect(facts.textContent).toContain('No tool support');
+      expect(facts.textContent).toContain('the agent cannot run on it');
+    });
+
+    it('warns about a small window and offers the num_ctx commands', async () => {
+      api.fetchAgentDetect.mockResolvedValue(
+        ollama([{ id: 'lfm3:1.7b', tools: true, context_window: 4096 }])
+      );
+      renderPage();
+      fireEvent.click(await screen.findByRole('button', { name: 'Use lfm3:1.7b' }));
+      const facts = await screen.findByTestId('agent-model-facts');
+      expect(facts.textContent).toContain('below 16,000 tokens');
+      expect(facts.textContent).toContain('PARAMETER num_ctx 32768');
+      expect(facts.textContent).toContain('ollama create lfm3-logsonic -f Modelfile');
+      expect(within(facts).getByRole('button', { name: /Copy/ })).toBeTruthy();
+    });
+
+    it('stays quiet about facts the endpoint did not report', async () => {
+      api.fetchAgentDetect.mockResolvedValue(ollama([{ id: 'mystery' }]));
+      renderPage();
+      fireEvent.click(await screen.findByRole('button', { name: 'Use mystery' }));
+      expect(screen.queryByTestId('agent-model-facts')).toBeNull();
+    });
+  });
+
+  describe('advanced and save flow', () => {
+    it('saves prompt size and context window', async () => {
+      api.fetchAgentSettings.mockResolvedValue(
+        settings({ profile: 'auto', profile_source: 'default', context_tokens: 0 })
+      );
+      api.saveAgentSettings.mockResolvedValue(
+        settings({ profile: 'compact', context_tokens: 32768 })
+      );
+      renderPage();
+      await screen.findByDisplayValue('claude-sonnet-5-5');
+      fireEvent.click(screen.getByRole('button', { name: 'Advanced' }));
+      expect(screen.getByTestId('agent-profile-help').textContent).toContain(
+        'picks Full or Compact'
+      );
+      fireEvent.click(screen.getByRole('radio', { name: 'Compact' }));
+      expect(screen.getByTestId('agent-profile-help').textContent).toContain(
+        'shorter instructions'
+      );
+      fireEvent.change(screen.getByLabelText('Context window (tokens)'), {
+        target: { value: '32768' },
+      });
+      fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+      await waitFor(() =>
+        expect(api.saveAgentSettings).toHaveBeenCalledWith({
+          profile: 'compact',
+          context_tokens: 32768,
+        })
+      );
+      expect(await screen.findByTestId('agent-saved-note')).toBeTruthy();
+      expect(screen.getByTestId('agent-saved-note').textContent).toContain('next question');
+    });
+
+    it('locks prompt size and window set by environment variables', async () => {
+      api.fetchAgentSettings.mockResolvedValue(
+        settings({
+          profile: 'full',
+          profile_source: 'env',
+          context_tokens: 8192,
+          context_source: 'env',
+        })
+      );
+      renderPage();
+      await screen.findByDisplayValue('claude-sonnet-5-5');
+      expect(screen.getByText(/LOGSONIC_AGENT_PROFILE/)).toBeTruthy();
+      expect(screen.getByText(/LOGSONIC_AGENT_CONTEXT/)).toBeTruthy();
+      expect(screen.getByLabelText('Context window (tokens)')).toHaveProperty('disabled', true);
+      expect(screen.getByRole('radio', { name: 'Compact' })).toHaveProperty('disabled', true);
+    });
+
+    it('keeps a passing test visible and points to Save until a field changes', async () => {
+      api.testAgentEndpoint.mockResolvedValue({
+        ok: true,
+        provider: 'anthropic',
+        model: 'claude-opus-5-5',
+        host: 'api.anthropic.com',
+        latency_ms: 5,
+        reply: '',
+        stop_reason: 'end_turn',
+      });
+      renderPage();
+      await screen.findByDisplayValue('claude-sonnet-5-5');
+      fireEvent.change(screen.getByLabelText('Model'), { target: { value: 'claude-opus-5-5' } });
+      fireEvent.click(screen.getByRole('button', { name: 'Test' }));
+      expect((await screen.findByTestId('agent-test-result')).textContent).toContain('press Save');
+      expect(screen.getByRole('button', { name: 'Save' }).getAttribute('data-next')).toBe('true');
+      fireEvent.change(screen.getByLabelText('Model'), { target: { value: 'claude-haiku-5-5' } });
+      expect(screen.queryByTestId('agent-test-result')).toBeNull();
+    });
   });
 });

@@ -4,7 +4,8 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import Agent from '../Agent';
 
-import { useAgentStore } from '@/stores/useAgentStore';
+import { resetRun, useAgentRun } from '@/lib/agent-run';
+import { cancelAgentStorage, useAgentStore } from '@/stores/useAgentStore';
 
 const json = (value: unknown, status = 200) =>
   ({
@@ -97,6 +98,8 @@ const ask = (text: string) => {
 };
 
 beforeEach(() => {
+  resetRun();
+  cancelAgentStorage();
   localStorage.clear();
   useAgentStore.setState({
     sessions: [],
@@ -141,6 +144,8 @@ describe('Agent', () => {
     expect(screen.getByText('Search logs')).toBeTruthy();
     expect(screen.getByText('3 matching events')).toBeTruthy();
     fireEvent.click(screen.getByText('Search logs').closest('summary')!);
+    // Raw input and output sit behind a toggle under the rendered result.
+    fireEvent.click(screen.getByRole('button', { name: 'Raw' }));
     expect(screen.getByText(/"total_count": 3/)).toBeTruthy();
 
     ask('Which service?');
@@ -286,6 +291,34 @@ describe('Agent', () => {
     await screen.findByText('Finished safely.');
     expect(screen.queryByRole('region', { name: 'Tool approval required' })).toBeNull();
     expect(localStorage.getItem('logsonic-agent')).not.toContain('secret-capability');
+  });
+
+  it('does not clear a newer approval when the older decision resolves late', async () => {
+    const fetchMock = vi.mocked(fetch);
+    let resolvePost!: (value: Response) => void;
+    fetchMock.mockResolvedValueOnce(json({ available: true }));
+    fetchMock.mockImplementationOnce((_url, options) =>
+      Promise.resolve(approvalStream(options?.signal || undefined).response)
+    );
+    fetchMock.mockImplementationOnce(
+      () => new Promise<Response>((resolve) => (resolvePost = resolve))
+    );
+    renderPage();
+    await screen.findByText('Ready');
+    ask('Write report');
+    await screen.findByRole('region', { name: 'Tool approval required' });
+    fireEvent.click(screen.getByRole('button', { name: 'Approve once' }));
+    await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(3));
+    // A newer approval arrives while the first POST is still in flight.
+    act(() => {
+      useAgentRun.setState({
+        approval: { ...useAgentRun.getState().approval!, id: 'second' },
+      });
+    });
+    await act(async () => {
+      resolvePost(json({ status: 'approved' }));
+    });
+    expect(useAgentRun.getState().approval?.id).toBe('second');
   });
 
   it('keeps the decision visible after submission failure and clears it on stop', async () => {
@@ -570,6 +603,20 @@ describe('Agent', () => {
     expect(screen.getByText('First answer.')).toBeTruthy();
     const persisted = JSON.parse(localStorage.getItem('logsonic-agent') || '{}');
     expect(persisted.state.sessions[0].turns[0].answer).toBe('First answer.');
+  });
+
+  it('leaves edit mode when the investigation changes', async () => {
+    vi.mocked(fetch)
+      .mockResolvedValueOnce(json({ available: true }))
+      .mockResolvedValueOnce(sse([['done', { answer: 'First answer.', steps: [] }]]));
+    renderPage();
+    await screen.findByText('Ready');
+    ask('First question');
+    await screen.findByText('First answer.');
+    fireEvent.click(screen.getByRole('button', { name: 'Edit question' }));
+    expect(screen.getByText(/Editing your last question/)).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'New investigation' }));
+    expect(screen.queryByText(/Editing your last question/)).toBeNull();
   });
 
   it('refreshes workspaces when save_view succeeds and shows remote endpoint note', async () => {

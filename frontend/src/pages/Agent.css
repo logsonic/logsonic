@@ -344,7 +344,7 @@
 .ls-step {
   position: relative;
   display: grid;
-  grid-template-columns: 24px minmax(0, 1fr) auto;
+  grid-template-columns: 24px minmax(0, 1fr);
   column-gap: 8px;
   align-items: start;
   padding: 3px 0;
@@ -382,18 +382,31 @@
 }
 .ls-step-body summary {
   display: flex;
+  flex-wrap: wrap;
   align-items: baseline;
-  gap: 8px;
+  column-gap: 8px;
   min-height: 25px;
   padding: 3px 0;
   cursor: pointer;
   list-style: none;
 }
+/* Second line of a step: what came back. */
+.ls-step-line {
+  order: 3;
+  flex-basis: 100%;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  margin-top: 1px;
+}
 .ls-step-body summary::-webkit-details-marker {
   display: none;
 }
 .ls-step-title {
-  flex: none;
+  flex: 0 1 auto;
+  min-width: 0;
+  margin-right: auto;
   font-weight: 550;
   color: var(--ls-text);
 }
@@ -412,6 +425,7 @@
 }
 .ls-step-chevron {
   flex: none;
+  order: 2;
   align-self: center;
   color: var(--ls-text-4);
   opacity: 0;
@@ -428,22 +442,28 @@
 }
 .ls-step-detail {
   display: grid;
-  gap: 6px;
-  margin: 4px 0 6px;
+  gap: 8px;
+  margin: 2px 0 8px;
+  padding: 8px 10px;
+  border-radius: var(--ls-radius);
+  background: var(--ls-bg-1);
+  border: 1px solid var(--ls-border-subtle);
 }
-.ls-step-detail span {
-  display: block;
-  margin-bottom: 2px;
+.ls-step-raw {
+  display: grid;
+  gap: 3px;
+}
+.ls-step-raw > span {
   font-size: 11px;
   color: var(--ls-text-3);
 }
-.ls-step-detail pre {
-  margin: 0;
+.ls-step-raw pre {
+  margin: 0 0 4px;
   max-height: 220px;
   overflow: auto;
   padding: 7px 9px;
   border-radius: var(--ls-radius);
-  background: var(--ls-bg-1);
+  background: var(--ls-panel);
   border: 1px solid var(--ls-border-subtle);
   font-family: var(--ls-font-mono);
   font-size: 11px;
@@ -451,10 +471,79 @@
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
+/* What the step asked for: compact key/value chips. */
+.ls-step-input {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 10px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  font-size: 11px;
+}
+.ls-step-input li {
+  display: inline-flex;
+  gap: 4px;
+  min-width: 0;
+  max-width: 100%;
+}
+.ls-step-input span {
+  color: var(--ls-text-4);
+}
+.ls-step-input code {
+  font-family: var(--ls-font-mono);
+  color: var(--ls-text-2);
+  overflow-wrap: anywhere;
+}
+.ls-step-tools {
+  display: flex;
+  gap: 10px;
+  font-size: 11px;
+}
+.ls-step-tools button {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  color: var(--ls-text-3) !important;
+}
+.ls-step-tools button:hover,
+.ls-step-tools button[aria-expanded='true'] {
+  color: var(--ls-text) !important;
+}
+.ls-step-ms {
+  flex: none;
+  order: 1;
+  font-size: 11px;
+  color: var(--ls-text-4);
+  font-variant-numeric: tabular-nums;
+}
+.ls-step-inline {
+  flex: none;
+  max-width: 40%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-family: var(--ls-font-mono);
+  font-size: 11px;
+  color: var(--ls-accent-text);
+}
+/* Always visible (no hover needed): a quiet icon, or the "In table" pill
+   on the step that drives the table. It sits over the summary's right end. */
+.ls-step.has-show .ls-step-body summary {
+  padding-right: 34px;
+}
+.ls-step.is-on-screen .ls-step-body summary {
+  padding-right: 76px;
+}
 .ls-step-show {
-  margin-top: 3px;
-  padding: 2px 8px;
-  height: 22px;
+  position: absolute;
+  top: 4px;
+  right: 0;
+  display: inline-grid;
+  place-items: center;
+  min-width: 26px;
+  height: 23px;
+  padding: 0 6px;
   border-radius: 999px;
   font-size: 11.5px;
   color: var(--ls-text-3) !important;
@@ -466,33 +555,21 @@
   border-color: var(--ls-accent-border) !important;
   background: var(--ls-accent-softer) !important;
 }
-/* Pointer devices reveal the action on hover so summaries keep their room. */
-@media (hover: hover) {
-  .ls-step .ls-step-show {
-    position: absolute;
-    right: 0;
-    top: 3px;
-    margin: 0;
-    opacity: 0;
-    background: var(--ls-panel) !important;
-  }
-  .ls-step:hover .ls-step-show,
-  .ls-step .ls-step-show:focus-visible,
-  .ls-step.is-on-screen .ls-step-show {
-    opacity: 1;
-  }
-  .ls-step.is-on-screen .ls-step-body summary {
-    padding-right: 72px;
-  }
-}
 .ls-step.is-on-screen .ls-step-show {
+  padding: 0 9px;
   color: var(--ls-accent-text) !important;
+  border-color: var(--ls-accent-border) !important;
   background: var(--ls-accent-soft) !important;
 }
-.ls-step-apply-error {
+.ls-step-apply-error,
+.ls-step-apply-note {
   grid-column: 2 / -1;
+  margin: 0;
   font-size: 11.5px;
   color: var(--ls-err);
+}
+.ls-step-apply-note {
+  color: var(--ls-text-3);
 }
 
 /* ------------------------------------------------------------ status */
@@ -637,27 +714,78 @@
   font-size: 11px;
 }
 .ls-agent-approval {
-  margin-bottom: 8px;
-  padding: 10px;
+  margin: 0 0 8px;
+  padding: 10px 12px;
   border: 1px solid var(--ls-warn);
+  border-left-width: 3px;
   border-radius: var(--ls-radius);
   background: var(--ls-warn-soft);
   color: var(--ls-text);
   font-size: 12px;
   line-height: 1.45;
 }
+/* In the thread it hangs off the trail, under the turn it belongs to. */
+.ls-agent-thread .ls-agent-approval {
+  margin: -10px 0 0 34px;
+}
+.ls-agent-approval:focus-visible {
+  outline: 2px solid var(--ls-accent);
+  outline-offset: 2px;
+}
+.ls-agent-approval header {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--ls-warn);
+}
+.ls-agent-approval header strong {
+  color: var(--ls-text);
+  font-weight: 600;
+}
 .ls-agent-approval p {
-  margin: 0 0 6px;
+  margin: 4px 0 0;
   overflow-wrap: anywhere;
+}
+.ls-approval-details {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: 2px 10px;
+  margin: 6px 0 0;
+}
+.ls-approval-details div {
+  display: contents;
+}
+.ls-approval-details dt {
+  color: var(--ls-text-3);
+}
+.ls-approval-details dd {
+  margin: 0;
+  font-family: var(--ls-font-mono);
+  font-size: 11.5px;
+  overflow-wrap: anywhere;
+}
+.ls-approval-raw {
+  margin-top: 6px;
+}
+.ls-approval-raw summary {
+  cursor: pointer;
+  color: var(--ls-text-3);
+  font-size: 11.5px;
+}
+.ls-approval-raw summary code {
+  font-family: var(--ls-font-mono);
+  font-size: 11px;
 }
 .ls-agent-approval pre {
   max-height: 120px;
   overflow: auto;
-  margin: 0;
+  margin: 4px 0 0;
   padding: 8px;
   border: 1px solid var(--ls-border);
   border-radius: 6px;
   background: var(--ls-panel);
+  font-family: var(--ls-font-mono);
+  font-size: 11px;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
@@ -667,8 +795,9 @@
 .ls-agent-approval-actions {
   display: flex;
   justify-content: flex-end;
+  align-items: center;
   gap: 8px;
-  margin-top: 8px;
+  margin-top: 10px;
   flex-wrap: wrap;
 }
 .ls-agent-approval-actions button {
@@ -678,7 +807,18 @@
   background: var(--ls-panel);
   color: var(--ls-text);
 }
-.ls-agent-approval-actions button:last-child {
+.ls-agent-approval-actions button.is-quiet {
+  order: 3;
+  flex-basis: 100%;
+  text-align: right;
+  border-color: transparent;
+  background: none;
+  color: var(--ls-text-2);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+  padding: 6px 4px;
+}
+.ls-agent-approval-actions button.is-primary {
   background: var(--ls-accent);
   color: #fff;
   border-color: var(--ls-accent);
@@ -793,7 +933,10 @@
 @media (prefers-reduced-motion: reduce) {
   .ls-spin,
   .ls-thinking-dots i,
-  .ls-caret {
+  .ls-caret,
+  .ls-run-pulse,
+  [data-agent-activity] .ls-header-agent::after,
+  [data-agent-activity] .ls-workspace-rail button[aria-label='Agent']::after {
     animation: none;
   }
 }
@@ -813,4 +956,813 @@
 .ls-agent .ls-step.is-on-screen .ls-step-show:disabled {
   opacity: 1;
   cursor: default;
+}
+
+/* ------------------------------------------------------------ step results
+   The lab notebook: each step shows what came back as a small, glanceable
+   figure. Data marks use the accent; everything around them stays grey. */
+.ls-res {
+  display: grid;
+  gap: 6px;
+  min-width: 0;
+}
+.ls-res-caption {
+  margin: 0;
+  font-size: 11px;
+  color: var(--ls-text-3);
+  font-variant-numeric: tabular-nums;
+}
+.ls-spark {
+  display: block;
+  width: 100%;
+  height: 36px;
+  overflow: visible;
+}
+.ls-spark rect {
+  fill: var(--ls-accent);
+  opacity: 0.42;
+}
+.ls-spark rect.is-peak {
+  opacity: 1;
+}
+.ls-spark-base {
+  stroke: var(--ls-border-strong);
+  stroke-width: 0.5;
+  vector-effect: non-scaling-stroke;
+}
+.ls-spark.is-inline {
+  flex: none;
+  width: 56px;
+  height: 14px;
+  align-self: center;
+}
+.ls-res-axis {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 10.5px;
+  color: var(--ls-text-4);
+  font-variant-numeric: tabular-nums;
+}
+.ls-res-peak {
+  color: var(--ls-accent-text);
+  font-weight: 550;
+}
+.ls-res-field {
+  display: block;
+  margin-bottom: 2px;
+  font-size: 11px;
+  font-weight: 550;
+  color: var(--ls-text-2);
+}
+.ls-res-facets {
+  gap: 8px;
+}
+.ls-res-bars {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  display: grid;
+  gap: 2px;
+}
+.ls-res-bars li {
+  display: grid;
+  grid-template-columns: minmax(0, 38%) minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 8px;
+  font-size: 11px;
+}
+.ls-res-bar-label {
+  font-family: var(--ls-font-mono);
+  color: var(--ls-text);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.ls-res-bar-track {
+  height: 6px;
+  border-radius: 3px;
+  background: var(--ls-bg-2);
+  overflow: hidden;
+}
+.ls-res-bar-track i {
+  display: block;
+  height: 100%;
+  border-radius: 3px;
+  background: var(--ls-accent);
+  opacity: 0.75;
+}
+.ls-res-bar-count {
+  min-width: 3ch;
+  text-align: right;
+  font-size: 11px;
+  color: var(--ls-text-2);
+  font-variant-numeric: tabular-nums;
+}
+.ls-res-rows {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  display: grid;
+  gap: 1px;
+  font-family: var(--ls-font-mono);
+  font-size: 11px;
+}
+.ls-res-rows li {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  min-width: 0;
+  padding: 2px 0;
+  border-bottom: 1px solid var(--ls-border-subtle);
+}
+.ls-res-rows li:last-child {
+  border-bottom: 0;
+}
+.ls-res-rows time {
+  flex: none;
+  color: var(--ls-text-3);
+  font-variant-numeric: tabular-nums;
+}
+.ls-res-level {
+  flex: none;
+  min-width: 4ch;
+  font-weight: 600;
+  color: var(--ls-text-3);
+}
+.ls-res-level.is-err {
+  color: var(--ls-err);
+}
+.ls-res-level.is-warn {
+  color: var(--ls-warn);
+}
+.ls-res-level.is-info {
+  color: var(--ls-info);
+}
+.ls-res-msg {
+  min-width: 0;
+  color: var(--ls-text);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.ls-res-cmp {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+.ls-res-cmp > div {
+  display: grid;
+  line-height: 1.2;
+}
+.ls-res-cmp span {
+  font-size: 10.5px;
+  color: var(--ls-text-3);
+}
+.ls-res-cmp strong {
+  font-size: 16px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+.ls-res-cmp small {
+  font-size: 10.5px;
+  color: var(--ls-text-4);
+  font-variant-numeric: tabular-nums;
+}
+.ls-res-cmp .is-incident strong {
+  color: var(--ls-accent-text);
+}
+.ls-res-cmp-arrow {
+  color: var(--ls-text-4);
+}
+.ls-res-ratio {
+  margin-left: auto;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: var(--ls-accent-soft);
+  color: var(--ls-accent-text);
+  font-size: 11px;
+  font-weight: 550;
+}
+.ls-res-changes,
+.ls-res-list,
+.ls-res-patterns {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  display: grid;
+  gap: 2px;
+  font-size: 11px;
+}
+.ls-res-changes li,
+.ls-res-list li {
+  display: flex;
+  gap: 8px;
+  align-items: baseline;
+  min-width: 0;
+  color: var(--ls-text-2);
+  font-variant-numeric: tabular-nums;
+}
+.ls-res-changes li span:first-child,
+.ls-res-name {
+  min-width: 0;
+  flex: 0 1 auto;
+  font-family: var(--ls-font-mono);
+  color: var(--ls-text);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.ls-res-list small {
+  margin-left: auto;
+  color: var(--ls-text-4);
+  white-space: nowrap;
+}
+.ls-res-list small.is-warn {
+  color: var(--ls-warn);
+}
+.ls-res-more {
+  color: var(--ls-text-4) !important;
+}
+.ls-res-patterns li {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: 8px;
+  align-items: baseline;
+}
+.ls-res-patterns code {
+  font-family: var(--ls-font-mono);
+  color: var(--ls-text);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.ls-res-text {
+  margin: 0;
+  font-size: 11.5px;
+  color: var(--ls-text-2);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.ls-res-error {
+  margin: 0;
+  font-size: 12px;
+  color: var(--ls-err);
+}
+.ls-res-facts {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: 2px 10px;
+  margin: 0;
+  font-size: 11px;
+}
+.ls-res-facts div {
+  display: contents;
+}
+.ls-res-facts dt {
+  color: var(--ls-text-3);
+}
+.ls-res-facts dd {
+  margin: 0;
+  font-family: var(--ls-font-mono);
+  color: var(--ls-text);
+  overflow-wrap: anywhere;
+}
+
+/* notices sit in the trail as quiet one-liners */
+.ls-notice {
+  display: grid;
+  grid-template-columns: 24px minmax(0, 1fr);
+  column-gap: 8px;
+  align-items: center;
+  padding: 2px 0;
+  font-size: 11.5px;
+  color: var(--ls-text-3);
+}
+.ls-notice-node {
+  position: relative;
+  z-index: 1;
+  justify-self: center;
+  width: 15px;
+  height: 15px;
+  display: grid;
+  place-items: center;
+  border-radius: 50%;
+  background: var(--ls-panel);
+  color: var(--ls-text-4);
+}
+
+/* thinking: collapsed, low contrast, never part of the answer */
+.ls-thought summary {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  cursor: pointer;
+  list-style: none;
+  font-size: 11.5px;
+  color: var(--ls-text-4);
+}
+.ls-thought summary::-webkit-details-marker {
+  display: none;
+}
+.ls-thought summary:hover {
+  color: var(--ls-text-3);
+}
+.ls-thought-chevron {
+  transition: transform 0.15s;
+}
+.ls-thought[open] .ls-thought-chevron {
+  transform: rotate(90deg);
+}
+.ls-thought p {
+  margin: 6px 0 0;
+  padding-left: 10px;
+  border-left: 2px solid var(--ls-border);
+  color: var(--ls-text-3);
+  font-size: 12px;
+  line-height: 1.5;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  max-height: 240px;
+  overflow: auto;
+}
+
+/* ------------------------------------------------------------ live run line */
+.ls-run {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  column-gap: 8px;
+  row-gap: 4px;
+  font-size: 12px;
+  color: var(--ls-text-3);
+}
+.ls-run-pulse {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--ls-accent);
+  animation: ls-pulse 1.4s ease-in-out infinite;
+}
+.ls-run.is-waiting .ls-run-pulse {
+  background: var(--ls-warn);
+}
+.ls-run-activity {
+  color: var(--ls-text-2);
+}
+.ls-run-meta {
+  font-variant-numeric: tabular-nums;
+  color: var(--ls-text-4);
+}
+.ls-run-esc {
+  margin-left: auto;
+  white-space: nowrap;
+  font-family: inherit;
+  font-size: 11px;
+  color: var(--ls-text-4);
+}
+.ls-run-hint {
+  flex-basis: 100%;
+  margin: 0;
+  font-size: 11.5px;
+  color: var(--ls-text-3);
+}
+@keyframes ls-pulse {
+  0%,
+  100% {
+    opacity: 0.35;
+  }
+  50% {
+    opacity: 1;
+  }
+}
+
+/* ------------------------------------------------------------ turn chrome */
+.ls-turn-user {
+  position: relative;
+}
+.ls-turn-user-actions {
+  position: absolute;
+  right: 100%;
+  top: 4px;
+  display: flex;
+  gap: 2px;
+  padding-right: 4px;
+  opacity: 0;
+  transition: opacity 0.12s;
+}
+.ls-turn-user:hover .ls-turn-user-actions,
+.ls-turn-user:focus-within .ls-turn-user-actions {
+  opacity: 1;
+}
+@media (hover: none) {
+  .ls-turn-user-actions {
+    opacity: 1;
+  }
+}
+.ls-turn-user-actions button {
+  width: 24px;
+  height: 24px;
+  display: grid;
+  place-items: center;
+  border-radius: var(--ls-radius);
+  color: var(--ls-text-4);
+}
+.ls-turn-user-actions button:hover:not(:disabled) {
+  color: var(--ls-text);
+  background: var(--ls-bg-2);
+}
+.ls-turn-stopped {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 6px 10px;
+  border-radius: var(--ls-radius);
+  border: 1px dashed var(--ls-border-strong);
+  color: var(--ls-text-3);
+  font-size: 12px;
+}
+.ls-turn-stopped button {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  color: var(--ls-text-2);
+  font-weight: 550;
+}
+.ls-turn-partial {
+  align-self: flex-start;
+  padding: 1px 8px;
+  border-radius: 999px;
+  border: 1px solid var(--ls-border-strong);
+  font-size: 11px;
+  color: var(--ls-text-3);
+}
+.ls-grounding {
+  font-size: 11.5px;
+  color: var(--ls-text-3);
+}
+.ls-grounding summary {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  cursor: pointer;
+  list-style: none;
+  line-height: 1.45;
+}
+.ls-grounding summary::-webkit-details-marker {
+  display: none;
+}
+.ls-grounding summary svg {
+  flex: none;
+  position: relative;
+  top: 2px;
+  color: var(--ls-warn);
+}
+.ls-grounding ul {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin: 6px 0 0 18px;
+  padding: 0;
+  list-style: none;
+}
+.ls-grounding code {
+  font-family: var(--ls-font-mono);
+  font-size: 11px;
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: var(--ls-warn-soft);
+  color: var(--ls-text);
+}
+.ls-turn-meta {
+  flex-wrap: wrap;
+  row-gap: 4px;
+}
+.ls-turn-stats {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-variant-numeric: tabular-nums;
+}
+.ls-turn-actions {
+  display: inline-flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  margin-left: auto;
+}
+.ls-meter {
+  display: inline-block;
+  width: 32px;
+  height: 4px;
+  border-radius: 2px;
+  background: var(--ls-bg-3);
+  overflow: hidden;
+}
+.ls-meter i {
+  display: block;
+  height: 100%;
+  background: var(--ls-text-4);
+}
+.ls-meter.is-high i {
+  background: var(--ls-warn);
+}
+.ls-suggest {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.ls-suggest button {
+  padding: 4px 10px;
+  border: 1px solid var(--ls-border) !important;
+  border-radius: 999px;
+  font-size: 12px;
+  color: var(--ls-text-2) !important;
+  text-align: left;
+  line-height: 1.35;
+}
+.ls-suggest button:hover:not(:disabled) {
+  border-color: var(--ls-accent-border) !important;
+  background: var(--ls-accent-softer);
+  color: var(--ls-accent-text) !important;
+}
+
+/* evidence links: inline code the tools actually saw */
+.ls-agent-md .ls-evidence {
+  display: inline;
+  padding: 0;
+  border-radius: 4px;
+  cursor: pointer;
+}
+.ls-agent-md .ls-evidence code {
+  background: var(--ls-accent-softer);
+  color: var(--ls-accent-text);
+  border-bottom: 1px dashed var(--ls-accent-border);
+}
+.ls-agent-md .ls-evidence:hover code {
+  background: var(--ls-accent-soft);
+  border-bottom-style: solid;
+}
+.ls-agent-md-table {
+  max-width: 100%;
+  overflow-x: auto;
+  margin: 0 0 8px;
+}
+.ls-agent-md-table table {
+  display: table;
+  margin: 0;
+}
+
+/* ------------------------------------------------------------ empty state */
+.ls-agent-setup {
+  margin: 0 0 18px;
+  padding: 12px;
+  border: 1px solid var(--ls-warn);
+  border-left-width: 3px;
+  border-radius: var(--ls-radius);
+  background: var(--ls-warn-soft);
+  font-size: 12.5px;
+}
+.ls-agent-setup strong {
+  display: block;
+  margin-bottom: 4px;
+  font-weight: 600;
+}
+.ls-agent .ls-agent-setup p {
+  margin: 0 0 6px;
+  color: var(--ls-text);
+}
+.ls-agent .ls-agent-setup p.ls-agent-setup-help {
+  color: var(--ls-text-2);
+}
+.ls-agent-setup-button {
+  display: inline-flex !important;
+  align-items: center;
+  gap: 6px;
+  margin-top: 4px;
+  padding: 5px 10px;
+  border: 1px solid var(--ls-border-strong) !important;
+  border-radius: 6px;
+  background: var(--ls-panel) !important;
+  font-weight: 550;
+}
+.ls-agent-sources {
+  display: grid;
+  gap: 2px;
+  margin: 0 0 14px;
+  padding: 0;
+  list-style: none;
+}
+.ls-agent-sources button {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 5px 8px;
+  border-radius: var(--ls-radius);
+  text-align: left;
+  font-size: 12px;
+  color: var(--ls-text-2);
+  font-variant-numeric: tabular-nums;
+}
+.ls-agent-sources button:hover:not(:disabled) {
+  background: var(--ls-bg-1);
+}
+.ls-agent-sources svg {
+  flex: none;
+  color: var(--ls-text-4);
+}
+.ls-agent-source-name {
+  min-width: 0;
+  font-family: var(--ls-font-mono);
+  color: var(--ls-text);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.ls-agent-sources small {
+  margin-left: auto;
+  color: var(--ls-text-4);
+  white-space: nowrap;
+}
+.ls-agent-sources-more {
+  padding: 2px 8px;
+  font-size: 11.5px;
+  color: var(--ls-text-4);
+}
+.ls-agent .ls-agent-tip {
+  font-size: 11.5px;
+  color: var(--ls-text-4);
+}
+.ls-agent-tip kbd,
+.ls-run-esc {
+  font-family: var(--ls-font-mono);
+}
+
+/* ------------------------------------------------------------ history extras */
+.ls-history-filter {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-bottom: 8px;
+  padding: 5px 8px;
+  border: 1px solid var(--ls-border);
+  border-radius: var(--ls-radius);
+  color: var(--ls-text-4);
+}
+.ls-history-filter:focus-within {
+  border-color: var(--ls-accent);
+}
+.ls-history-filter input {
+  flex: 1;
+  min-width: 0;
+  border: 0;
+  outline: none;
+  background: transparent;
+  color: var(--ls-text);
+  font: inherit;
+}
+.ls-history-actions {
+  display: flex;
+  flex: none;
+  margin-right: 4px;
+  opacity: 0;
+}
+.ls-history li:hover .ls-history-actions,
+.ls-history li.is-active .ls-history-actions,
+.ls-history-actions:focus-within {
+  opacity: 1;
+}
+@media (hover: none) {
+  .ls-history-actions {
+    opacity: 1;
+  }
+}
+.ls-history-actions button {
+  width: 26px;
+  height: 26px;
+  display: grid;
+  place-items: center;
+  border-radius: var(--ls-radius);
+  color: var(--ls-text-4);
+}
+.ls-history-actions button:hover:not(:disabled) {
+  color: var(--ls-text);
+  background: var(--ls-bg-2);
+}
+.ls-history .ls-history-delete {
+  margin: 0;
+  opacity: 1;
+}
+.ls-history .ls-history-delete:hover:not(:disabled) {
+  color: var(--ls-err);
+  background: var(--ls-err-soft);
+}
+.ls-history-rename {
+  flex: 1;
+  min-width: 0;
+  margin: 4px 6px;
+  padding: 5px 8px;
+  border: 1px solid var(--ls-accent);
+  border-radius: var(--ls-radius);
+  background: var(--ls-panel);
+  color: var(--ls-text);
+  font: inherit;
+  outline: none;
+}
+.ls-history-undo {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 8px;
+  padding: 6px 10px;
+  border-radius: var(--ls-radius);
+  background: var(--ls-bg-2);
+  font-size: 12px;
+}
+.ls-history-undo button {
+  font-weight: 600;
+  color: var(--ls-accent-text) !important;
+}
+
+/* ------------------------------------------------------------ composer extras */
+.ls-agent-compose {
+  position: relative;
+}
+.ls-agent-menu {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: calc(100% + 6px);
+  z-index: 3;
+  margin: 0;
+  padding: 4px;
+  list-style: none;
+  border: 1px solid var(--ls-border);
+  border-radius: var(--ls-radius-lg);
+  background: var(--ls-panel);
+  box-shadow: var(--ls-shadow-md);
+  max-height: 240px;
+  overflow-y: auto;
+}
+.ls-agent-menu li {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  padding: 6px 8px;
+  border-radius: var(--ls-radius);
+  cursor: pointer;
+  font-size: 12px;
+  color: var(--ls-text-2);
+}
+.ls-agent-menu li.is-active {
+  background: var(--ls-accent-softer);
+  color: var(--ls-text);
+}
+.ls-agent-menu code {
+  flex: none;
+  font-family: var(--ls-font-mono);
+  color: var(--ls-accent-text);
+}
+.ls-agent-editing {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 6px;
+  padding: 0 2px;
+  font-size: 11.5px;
+  color: var(--ls-text-3);
+}
+.ls-agent-editing button {
+  font-weight: 550;
+  color: var(--ls-text-2) !important;
+}
+
+/* ------------------------------------------------------------ activity dot
+   A turn runs or waits for approval while the dock may be closed: a small
+   dot on the header and rail Agent buttons (set on <html> by lib/agent-run). */
+[data-agent-activity] .ls-header-agent,
+[data-agent-activity] .ls-workspace-rail button[aria-label='Agent'] {
+  position: relative;
+}
+[data-agent-activity] .ls-header-agent::after,
+[data-agent-activity] .ls-workspace-rail button[aria-label='Agent']::after {
+  content: '';
+  position: absolute;
+  top: 3px;
+  right: 3px;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--ls-accent);
+  box-shadow: 0 0 0 2px var(--ls-panel);
+  animation: ls-pulse 1.4s ease-in-out infinite;
+}
+[data-agent-activity='approval'] .ls-header-agent::after,
+[data-agent-activity='approval'] .ls-workspace-rail button[aria-label='Agent']::after {
+  background: var(--ls-warn);
+  animation: none;
 }
