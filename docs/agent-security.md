@@ -20,6 +20,8 @@ Local processes and a compromised operator browser remain outside this boundary.
 | Log text could steer the model into importing paths or URLs (a URL query is an exfiltration channel) | Imports run without a prompt only when the user's own messages contain the exact path, URL or CloudWatch log group as a whole token; anything else requires approval |
 | Model could request a runtime tool absent from its advertised set | Server checks the per-turn advertised tool set before dispatch |
 | DNS rebinding and cross-site request defense depended on surrounding middleware | Agent routes independently require loopback peer and Host, valid local Origin and reject cross-site fetch metadata |
+| A model that quotes an attacker's log row could have a tool call written in that row recovered from its text and run | A call recovered from reply text is dropped when it repeats, verbatim or as the same tool and arguments, any tool result of the turn or the context block; a recovered call that needs approval always asks, even under an investigation-wide grant |
+| Log-derived source names reached the system prompt with only newline and backtick stripping | Source names and the table's query, sources and time in the context block are limited to a conservative character class, stripped of every line and paragraph separator, clipped and JSON-quoted |
 | Markdown images could leak evidence in a remote image URL | Agent replies render image alt text without an image element; links require user navigation and suppress referrers |
 | Vulnerable runtime and dependency versions | Go/Docker toolchain and affected network/frontend dependencies patched; unused Zod removed, including its build chunk entry |
 
@@ -65,6 +67,19 @@ must use streaming and the approval endpoint.
 There is no model-callable approval tool. An all-tools grant is a deliberate
 operator choice for one investigation and can allow prompt-injected sensitive
 calls without another review; use **Require approvals** to restore per-call review.
+The grant covers only native tool calls. A call LogSonic recovered from the
+model's reply text (`<tool_call>` tags, the LFM form, or JSON in the text) can
+be a quotation of log text rather than a deliberate call, so when it needs
+approval it always raises `approval_required`, whose reason says so. Before
+that, a recovered call that repeats a tool result of the turn (such as a log
+row) or the context block is not run at all and a `text_tool_call_dropped`
+notice is sent.
+
+The agent loop rewrites the input of the built-in read tools, `save_view`,
+`ui_show_view` and `ui_set_query` (normalised query, resolved sources, RFC3339
+times; see `docs/agent-mode.md`). None of these needs approval, and the one
+rewritten input is both what the approval gate checks and what runs. Import
+and external MCP inputs are never rewritten.
 
 Approval confirms a call, not its safety. Operators must inspect the destination
 and arguments, particularly when an external tool receives log excerpts. Once an

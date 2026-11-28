@@ -19,7 +19,15 @@ reported three errors where the table showed two, and it described viewer
 settings that did not exist. Check its claims against the rows it shows in the
 table. For open-ended investigations, use a larger model.
 
-One agent turn (import a file, search it, summarize, show the evidence) took:
+The model thinks before it acts, and that is where most of a turn goes. Under
+**Settings > Agent > Advanced > Thinking** you can turn thinking off (or set
+`LOGSONIC_AGENT_REASONING=off`). On an Apple silicon Mac a turn then took
+about 3 to 4 s instead of 16 to 27 s, but the agent passed fewer of our
+checks (33 of 53 turns against 46 of 53), mostly by answering without
+searching first. Leave thinking on unless speed matters more.
+
+One agent turn (import a file, search it, summarize, show the evidence) took,
+with thinking on:
 
 | Machine | Time |
 | --- | --- |
@@ -75,6 +83,16 @@ After the first agent request, `ollama ps` shows `32768` under **CONTEXT**
 (on Linux the row may carry the base name `lfm3:1.7b`), and **PROCESSOR** shows
 whether the model runs on the GPU.
 
+LogSonic asks Ollama for the window it runs the model with (`/api/ps` once
+the model is loaded, else `num_ctx` from `/api/show`) and sizes its requests
+to fit. Below 16,000 tokens it switches to the compact profile: a shorter
+prompt, ten core tools (imports only when you name a path, URL or log group)
+and smaller tool results. It also caps the model's answer at a quarter of the
+window and shortens old tool results when a long investigation nears it. To
+set the window yourself, save `context_tokens` through Settings > Agent
+(`PUT /api/v1/agent/settings`), or set `LOGSONIC_AGENT_CONTEXT=32768`; `LOGSONIC_AGENT_PROFILE=full` or
+`compact` overrides the automatic choice.
+
 ## 4. Connect LogSonic
 
 In **Settings > Agent** (the gear in the agent dock):
@@ -83,10 +101,17 @@ In **Settings > Agent** (the gear in the agent dock):
 2. Under **Endpoint URL**, click the Ollama example,
    `http://localhost:11434/v1/chat/completions`.
 3. Next to **Model**, click the refresh button and pick `lfm3-logsonic`.
+   For a local Ollama the list says whether each model supports tools and,
+   when Ollama knows it (the model is loaded, or its Modelfile sets
+   `num_ctx`), the context window it runs with.
 4. Leave **API key** empty. Ollama does not need one.
 5. Click **Test**. It should say "Works: lfm3-logsonic at localhost:11434
    answered in … ms".
 6. Click **Save**.
+
+`GET /api/v1/agent/detect` finds Ollama (`localhost:11434`) and LM Studio
+(`localhost:1234`) when they are running and lists their models with the
+same details; it never probes any other address.
 
 Or set the same values as environment variables before starting LogSonic.
 Environment variables win over saved settings.
@@ -142,4 +167,7 @@ be on localhost; use HTTPS for a remote endpoint".
 | **Test** reports connection refused | Ollama is not running. Start it with `ollama serve`, the Ollama app, or `sudo systemctl start ollama` on Linux. |
 | The model list is empty | Run `ollama pull lfm3:1.7b`, then click the refresh button again. |
 | The agent answers without calling tools, or forgets the question | The context window is too small (step 3), or the model lacks `tools` in `ollama show`. |
+| A tool result says "unknown source" or that a time "has no date" | Nothing to fix: the model gets the list of sources or an example timestamp and retries. |
+| A step says "The model wrote its tool call as text" or "Repaired malformed arguments" | Nothing to fix: LogSonic recovered the call. If it happens on most turns, try a larger model. |
+| The answer is marked partial or says "The model returned no summary" | The model hit a limit or replied with nothing. Ask a narrower question, or use a larger model. |
 | Answers are very slow | `ollama ps` shows the model on CPU. Free GPU memory (close other GPU programs) or use a smaller model. |

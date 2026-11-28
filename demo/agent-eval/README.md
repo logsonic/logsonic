@@ -81,3 +81,34 @@ the browser, `--seed` on the generator changes the data.
 The synthetic data tests the agent's tools and method, not real-world
 diagnostic accuracy. Selected log evidence is sent to Claude through the local
 proxy.
+
+## Small-model scenarios
+
+`small-model-scenarios.mjs` checks the routine work a small local model must
+get right, through the real dock, with a fresh index per repetition. It needs
+Ollama serving the model (see [Run the agent on a local model](../../docs/local-models.md))
+and the frontend dev server on port 5173 with
+`VITE_API_BASE_URL=http://127.0.0.1:8097`.
+
+```sh
+cd backend && go build -o /tmp/logsonic-agent-bin . && cd ..
+node demo/agent-eval/small-model-scenarios.mjs /tmp/logsonic-agent-bin after 4            # easy: 4 scenarios
+SET=hard node demo/agent-eval/small-model-scenarios.mjs /tmp/logsonic-agent-bin after 3   # 7 scenarios
+python3 demo/agent-eval/generate_incidents.py                                             # data for SET=big
+SET=big node demo/agent-eval/small-model-scenarios.mjs /tmp/logsonic-agent-bin after 4    # 4 scenarios, about 28,000 rows
+```
+
+- **easy**: import and summarize, follow a trace across services, filter the
+  table, an open question.
+- **hard**: a source named without its extension, a window comparison, the
+  event before the first error, saving a view, listing failed trace IDs, a
+  status filter in the table.
+- **big**: two files of the generated eval day (`auth.jsonl`,
+  `payments.jsonl`): the intrusion, the payment failure and an open sweep.
+
+Each scenario has pass checks (a required tool ran, the answer names the
+expected count or identifier). The script prints one JSON line per turn and a
+summary, and writes `results.json`, `summary.json` and screenshots under
+`/tmp/logsonic-agent-small-model/runs/<label>-<set>` (`OUT` changes the
+folder, `MODEL` the model, default `lfm3-logsonic`). A 1.7B model is noisy:
+compare pass counts over several repetitions, not single runs.
