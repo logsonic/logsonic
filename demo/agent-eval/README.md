@@ -112,3 +112,19 @@ summary, and writes `results.json`, `summary.json` and screenshots under
 `/tmp/logsonic-agent-small-model/runs/<label>-<set>` (`OUT` changes the
 folder, `MODEL` the model, default `lfm3-logsonic`). A 1.7B model is noisy:
 compare pass counts over several repetitions, not single runs.
+
+To run the same scenarios on another endpoint, set the agent variables before
+the command; they win over the Ollama defaults:
+
+```sh
+LOGSONIC_AGENT_PROVIDER=anthropic LOGSONIC_AGENT_PROXY_URL=https://api.anthropic.com/v1/messages \
+LOGSONIC_AGENT_MODEL=claude-haiku-5-5 LOGSONIC_AGENT_PROXY_KEY=... \
+node demo/agent-eval/small-model-scenarios.mjs /tmp/logsonic-agent-bin haiku 4
+```
+
+Measured on 2026-11-28, same build, 53 turns each (easy x4, hard x3, big x4):
+
+| Model | easy | hard | big | Median turn |
+|---|---|---|---|---|
+| LFM3 1.7B (Ollama, thinking on) | 16/16 | 20/21 | 10/16 | 16 to 27 s |
+| Claude Haiku 5.5 | 16/16 | 21/21 | 16/16 | 7 to 14 s |

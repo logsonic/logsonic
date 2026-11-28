@@ -90,7 +90,14 @@ const scenarios = { easy, hard, big }[process.env.SET || 'easy'];
 const wait = ms => new Promise(r => setTimeout(r, ms));
 async function startBackend(rep) {
   const child = spawn(bin, ['-host', '127.0.0.1', '-port', '8097', '-auto-port=false', '-storage', path.join(out, `store-${rep}`)], {
-    env: { ...process.env, LOGSONIC_AGENT_PROVIDER: 'openai', LOGSONIC_AGENT_PROXY_URL: 'http://localhost:11434/v1/chat/completions', LOGSONIC_AGENT_MODEL: process.env.MODEL || 'lfm3-logsonic' },
+    // Defaults are a local Ollama; set LOGSONIC_AGENT_PROVIDER, LOGSONIC_AGENT_PROXY_URL,
+    // LOGSONIC_AGENT_MODEL (and LOGSONIC_AGENT_PROXY_KEY) to run the same scenarios on another endpoint.
+    env: {
+      LOGSONIC_AGENT_PROVIDER: 'openai',
+      LOGSONIC_AGENT_PROXY_URL: 'http://localhost:11434/v1/chat/completions',
+      LOGSONIC_AGENT_MODEL: process.env.MODEL || 'lfm3-logsonic',
+      ...process.env,
+    },
     stdio: 'ignore',
   });
   for (let i = 0; i < 60; i++) {
