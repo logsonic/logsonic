@@ -31,6 +31,8 @@ import './Home.css';
 const SIDEBAR_WIDTH_STORAGE_KEY = 'logsonic-sidebar-width';
 const RAIL_W = 56;
 const TOPBAR_H = 44;
+// The log view keeps at least this much width when the agent dock is open.
+const MIN_WORKSPACE_W = 560;
 // Traffic lights are inset over the top-left corner in the native shell
 // (macos-b1) -- only the brand cell + topbar's left edge widen to clear
 // them; the vertical icon rail below the topbar and everything under it
@@ -123,17 +125,11 @@ const Home = () => {
   const toggleAgent = useAgentStore((s) => s.togglePanel);
   const setAgentWidth = useAgentStore((s) => s.setPanelWidth);
   const [resizingAgent, setResizingAgent] = useState(false);
-  // Below this width the dock covers the workspace (see Agent.css) instead of
-  // squeezing the log table.
-  const [narrow, setNarrow] = useState(
-    () => window.matchMedia?.('(max-width: 820px)').matches ?? false
-  );
+  const [windowWidth, setWindowWidth] = useState(() => window.innerWidth);
   useEffect(() => {
-    if (!window.matchMedia) return;
-    const query = window.matchMedia('(max-width: 820px)');
-    const onChange = () => setNarrow(query.matches);
-    query.addEventListener('change', onChange);
-    return () => query.removeEventListener('change', onChange);
+    const onResize = () => setWindowWidth(window.innerWidth);
+    window.addEventListener('resize', onResize);
+    return () => window.removeEventListener('resize', onResize);
   }, []);
   const agentDrag = useRef<{ x: number; width: number } | null>(null);
   const { isCollapsed, toggleCollapse: togglePanelCollapse } = useCollapsiblePanel(true);
@@ -217,13 +213,13 @@ const Home = () => {
 
   const startAgentResize = (event: ReactPointerEvent<HTMLDivElement>) => {
     event.preventDefault();
-    agentDrag.current = { x: event.clientX, width: agentWidth };
+    agentDrag.current = { x: event.clientX, width: dockWidth };
     setResizingAgent(true);
     event.currentTarget.setPointerCapture(event.pointerId);
   };
   const moveAgentResize = (event: ReactPointerEvent<HTMLDivElement>) => {
     if (!agentDrag.current) return;
-    const maxForWindow = window.innerWidth - RAIL_W - 420;
+    const maxForWindow = window.innerWidth - marginLeft - MIN_WORKSPACE_W;
     const next = agentDrag.current.width + (agentDrag.current.x - event.clientX);
     setAgentWidth(Math.min(next, Math.max(AGENT_PANEL_MIN, maxForWindow)));
   };
@@ -244,7 +240,13 @@ const Home = () => {
 
   const sidebarTotalWidth = isCollapsed ? 0 : sidebarWidth;
   const marginLeft = RAIL_W + sidebarTotalWidth;
-  const marginRight = agentOpen && !narrow ? agentWidth : 0;
+  // The dock never squeezes the log view below MIN_WORKSPACE_W: it gives up
+  // its own width first, and when even its minimum does not fit it lies over
+  // the workspace instead (see .ls-agent-dock.is-overlay in Agent.css).
+  const dockRoom = windowWidth - marginLeft - MIN_WORKSPACE_W;
+  const narrow = dockRoom < AGENT_PANEL_MIN;
+  const dockWidth = Math.min(agentWidth, Math.max(AGENT_PANEL_MIN, dockRoom));
+  const marginRight = agentOpen && !narrow ? dockWidth : 0;
 
   const toggleFilter = useCallback(() => {
     if (activeTabId === 'filter' && !isCollapsed) {
@@ -378,7 +380,7 @@ const Home = () => {
 
       {/* Main content — offset for rail + sidebar on the left, topbar above */}
       <div
-        className="flex flex-col"
+        className="ls-workspace-main flex flex-col"
         style={{
           marginLeft: `${marginLeft}px`,
           marginRight: `${marginRight}px`,
@@ -418,8 +420,8 @@ const Home = () => {
 
       {agentOpen && (
         <aside
-          className="ls-agent-dock"
-          style={{ top: TOPBAR_H, width: agentWidth }}
+          className={`ls-agent-dock${narrow ? ' is-overlay' : ''}`}
+          style={{ top: TOPBAR_H, width: narrow ? undefined : dockWidth }}
           aria-label="Agent panel"
         >
           <div
@@ -429,7 +431,7 @@ const Home = () => {
             aria-label="Resize agent panel"
             aria-valuemin={AGENT_PANEL_MIN}
             aria-valuemax={AGENT_PANEL_MAX}
-            aria-valuenow={agentWidth}
+            aria-valuenow={dockWidth}
             tabIndex={0}
             onPointerDown={startAgentResize}
             onPointerMove={moveAgentResize}
@@ -437,8 +439,8 @@ const Home = () => {
             onPointerCancel={endAgentResize}
             onLostPointerCapture={endAgentResize}
             onKeyDown={(event) => {
-              if (event.key === 'ArrowLeft') setAgentWidth(agentWidth + 24);
-              if (event.key === 'ArrowRight') setAgentWidth(agentWidth - 24);
+              if (event.key === 'ArrowLeft') setAgentWidth(dockWidth + 24);
+              if (event.key === 'ArrowRight') setAgentWidth(dockWidth - 24);
             }}
           />
           <Agent onClose={() => setAgentOpen(false)} onDataChanged={refreshAfterImport} />

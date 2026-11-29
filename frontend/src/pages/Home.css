@@ -113,3 +113,84 @@
   }
 }
 .ls-workspace-rail button:focus-visible .rail-tooltip { opacity:1 !important; }
+
+/* ------------------------------------------------------- small workspaces
+   The log view is measured by its own width, not the window's: the agent
+   dock and the filter panel both take room from it. */
+.ls-workspace-main {
+  container: workspace / inline-size;
+}
+/* Hints and suggestions stay on one line that scrolls sideways, and show only
+   while the search box has focus, so they stop pushing the table off screen. */
+@container workspace (max-width: 900px) {
+  .ls-search-hints {
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    scrollbar-width: none;
+    -webkit-mask-image: linear-gradient(to right, #000 calc(100% - 28px), transparent);
+    mask-image: linear-gradient(to right, #000 calc(100% - 28px), transparent);
+    padding-right: 28px;
+  }
+  .ls-search-hints::-webkit-scrollbar {
+    display: none;
+  }
+  .ls-search-hints > * {
+    flex: none;
+  }
+  .ls-search-hints.is-idle {
+    display: none;
+  }
+  /* the search box already shows the query, the range button the zone */
+  .ls-search-meta-query,
+  .ls-range-tz {
+    display: none;
+  }
+  .ls-search-meta-range .ls-chip {
+    white-space: nowrap;
+  }
+}
+/* The search box takes a full line; the time range and Search sit below. */
+@container workspace (max-width: 780px) {
+  .ls-workspace {
+    --workspace-gutter: 12px;
+  }
+  .ls-search-row {
+    flex-wrap: wrap;
+  }
+  .ls-search-input,
+  .ls-search-range {
+    flex: 1 1 100%;
+    min-width: 0;
+  }
+  .ls-search-range > div > button:first-child {
+    flex: 1;
+    min-width: 0;
+    justify-content: flex-start;
+    overflow: hidden;
+  }
+  /* the range button above shows the same range */
+  .ls-search-meta-range {
+    display: none;
+  }
+  .ls-toolbar-label,
+  .ls-stat-indexed {
+    display: none;
+  }
+}
+/* Short windows get the same one-line hints whatever their width. */
+@media (max-height: 720px) {
+  .ls-search-hints {
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    scrollbar-width: none;
+  }
+  .ls-search-hints::-webkit-scrollbar {
+    display: none;
+  }
+  .ls-search-hints > * {
+    flex: none;
+  }
+  .ls-search-hints.is-idle {
+    display: none;
+  }
+}

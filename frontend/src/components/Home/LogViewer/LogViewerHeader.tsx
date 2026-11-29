@@ -179,7 +179,7 @@ export const LogViewerHeader = (
                 aria-label="Choose columns"
               >
                 <Columns className="h-3.5 w-3.5" />
-                <span className="text-xs">Columns</span>
+                <span className="ls-toolbar-label text-xs">Columns</span>
               </Button>
             </PopoverTrigger>
             <PopoverContent className="w-[min(24rem,calc(100vw-2rem))] p-4" side="right" align="center">
@@ -292,7 +292,7 @@ export const LogViewerHeader = (
 	            aria-label="Fit column widths"
 	          >
             <Maximize2 className="h-3.5 w-3.5" />
-            <span className="hidden text-xs sm:inline">Fit widths</span>
+            <span className="ls-toolbar-label hidden text-xs sm:inline">Fit widths</span>
           </Button>
 
           <Button
@@ -305,12 +305,12 @@ export const LogViewerHeader = (
             {store.isColumnLocked ? (
               <>
                 <Unlock className="h-3.5 w-3.5" />
-                <span className="hidden text-xs sm:inline">Unlock layout</span>
+                <span className="ls-toolbar-label hidden text-xs sm:inline">Unlock layout</span>
               </>
             ) : (
               <>
                 <Lock className="h-3.5 w-3.5" />
-                <span className="hidden text-xs sm:inline">Lock layout</span>
+                <span className="ls-toolbar-label hidden text-xs sm:inline">Lock layout</span>
               </>
             )}
 	          </Button>
@@ -397,7 +397,7 @@ export const LogViewerHeader = (
               </span>
               <span style={{ color: 'var(--ls-text-4)' }}>matches</span>
               {systemInfo?.storage_info?.total_log_entries != null && systemInfo.storage_info.total_log_entries !== store.resultCount && (
-                <span style={{ color: 'var(--ls-text-4)' }}>
+                <span className="ls-stat-indexed" style={{ color: 'var(--ls-text-4)' }}>
                   · {systemInfo.storage_info.total_log_entries.toLocaleString()} indexed
                 </span>
               )}

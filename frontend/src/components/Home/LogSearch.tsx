@@ -16,15 +16,15 @@ import { QueryHelperPopover } from "./QueryHelperPopover";
 import { SavedQueriesMenu } from "./SavedQueriesMenu";
 import { WorkspaceMenu } from "./WorkspaceMenu";
 
-// Syntax hint chips shown below the search bar when focused
+// Syntax hint chips shown below the search bar when focused. Only the three
+// forms people reach for most; Search Help lists the rest (+required, /regex/,
+// numeric comparisons).
 const SYNTAX_HINTS = [
   { label: '"exact phrase"', insert: '"$CURSOR$"', description: 'Exact phrase match' },
   { label: 'field:value', insert: '$FIELD$:', description: 'Search in specific field' },
-  { label: '+required', insert: '+', description: 'Term must be present (AND)' },
   { label: '-excluded', insert: '-', description: 'Term must not be present' },
-  { label: '/regex/', insert: '/$CURSOR$/', description: 'Regular expression match' },
-  { label: 'status:>400', insert: 'status:>', description: 'Numeric comparison' },
 ];
+const MAX_FIELD_HINTS = 3;
 
 // Log Search component renders and updates the SearchQueryParamsStoreState
 // this includes search query and date range. 
@@ -176,11 +176,13 @@ export const LogSearch = ({
     setTimeout(() => inputRef.current?.focus(), 0);
   }, [localSearchQuery]);
 
-  // Get columns that could be used as field hints (exclude utility/internal columns)
+  // Fields offered as hints: the first few the user would filter on. Internal
+  // fields (leading underscore) and the timestamp, which has its own range
+  // picker, are left to the Fields panel.
   const columnHints = useMemo(() => {
     return store.availableColumns
-      .filter(c => c !== '_raw' && c !== '_src' && c !== 'select' && c !== 'expander')
-      .slice(0, 6); // Show at most 6 column suggestions
+      .filter(c => !c.startsWith('_') && c !== 'select' && c !== 'expander' && !/^@?time(stamp)?$/i.test(c))
+      .slice(0, MAX_FIELD_HINTS);
   }, [store.availableColumns]);
 
   // Synonym suggestions for the terms already typed: "error" offers
@@ -210,9 +212,9 @@ export const LogSearch = ({
     <div className="flex flex-col space-y-2">
       {/* Search bar */}
       <div className="flex flex-col space-y-1.5">
-        <div className="flex items-center w-full gap-2">
+        <div className="ls-search-row flex items-center w-full gap-2">
           {/* Search input with clear button */}
-          <div className="relative flex-grow">
+          <div className="ls-search-input relative flex-grow">
             <div className="absolute inset-y-0 left-0 flex items-center pl-3">
               <Search size={16} style={{ color: 'var(--ls-text-3)' }} className="pointer-events-none" />
             </div>
@@ -263,7 +265,7 @@ export const LogSearch = ({
           </div>
           
           {/* Merged date range and search panel button */}
-          <div className="flex-shrink-0">
+          <div className="ls-search-range flex-shrink-0">
             <div
               className="flex h-[36px] rounded-md overflow-hidden"
               style={{
@@ -297,7 +299,7 @@ export const LogSearch = ({
         
         {/* Inline syntax hints - appear when input is focused */}
         {showHints && (
-          <div className="flex flex-wrap items-center gap-1.5 px-1 animate-in fade-in duration-150">
+          <div className={cn("ls-search-hints flex flex-wrap items-center gap-1.5 px-1 animate-in fade-in duration-150", !isInputFocused && "is-idle")}>
             <span
               className="text-[10px] font-semibold uppercase tracking-wider mr-0.5"
               style={{ color: 'var(--ls-text-3)' }}
@@ -366,7 +368,7 @@ export const LogSearch = ({
 
         {/* Synonym suggestions - related terms for what the user has typed */}
         {showHints && synonymSuggestions.length > 0 && (
-          <div className="flex flex-wrap items-center gap-1.5 px-1 animate-in fade-in duration-150">
+          <div className={cn("ls-search-hints flex flex-wrap items-center gap-1.5 px-1 animate-in fade-in duration-150", !isInputFocused && "is-idle")}>
             <span
               className="text-[10px] font-semibold uppercase tracking-wider mr-0.5"
               style={{ color: 'var(--ls-text-3)' }}
@@ -404,7 +406,7 @@ export const LogSearch = ({
         )}
 
         {/* Search metadata display */}
-        <div className="flex items-center justify-between gap-2 text-xs text-muted-foreground px-1">
+        <div className="ls-search-meta flex items-center justify-between gap-2 text-xs text-muted-foreground px-1">
           <div className="flex flex-wrap items-center gap-1.5 min-w-0">
             <QueryHelperPopover trigger={
               <Button
@@ -420,7 +422,7 @@ export const LogSearch = ({
             } />
 
             {store.searchQuery && (
-              <span className="flex items-center gap-1">
+              <span className="ls-search-meta-query flex items-center gap-1">
                 <span className="ls-meta-label">Query:</span>
                 <span className="ls-chip ls-chip-warn ls-chip-mono">
                   {store.searchQuery}
@@ -430,7 +432,7 @@ export const LogSearch = ({
             )}
 
             {store.lastSearchStart && store.lastSearchEnd && (
-              <span className="flex items-center gap-1">
+              <span className="ls-search-meta-range flex items-center gap-1">
                 <span className="ls-meta-label">Range:</span>
                 <span className="ls-chip ls-chip-neutral">
                   {store.lastSearchStart.toLocaleString()} – {store.lastSearchEnd.toLocaleString()}

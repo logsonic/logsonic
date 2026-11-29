@@ -89,6 +89,7 @@ export const DateTimeRangeButton: FC = () => {
           <Calendar className="h-3.5 w-3.5" style={{ color: 'var(--ls-text-3)' }} />
           <span style={{ fontVariantNumeric: 'tabular-nums' }}>{displayText}</span>
           <span
+            className="ls-range-tz"
             style={{
               color: 'var(--ls-text-3)',
               fontFamily: 'var(--ls-font-mono)',

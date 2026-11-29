@@ -1,3 +1,4 @@
+import { shrinkColumnsToFit } from '@/lib/column-fit';
 import {
   ColumnResizeMode,
   Header,
@@ -407,20 +408,16 @@ export const LogViewerTable = React.forwardRef((props, ref) => {
         columnWidths[column] = contentBasedWidths[column] + (column === lastCol ? extraSpace : 0);
       });
     } else if (totalContentWidth > containerWidth) {
-      // Shrink proportionally but never below the per-column min so timestamps
-      // stay readable.
-      const minTotal = visibleDataCols.reduce((s, c) => s + Math.max(80, contentBasedWidths[c] * 0.4), 0);
-      if (minTotal >= containerWidth) {
-        // Page is too narrow; respect content widths and let the table scroll.
-        visibleDataCols.forEach(column => {
-          columnWidths[column] = contentBasedWidths[column];
-        });
-      } else {
-        const shrinkFactor = containerWidth / totalContentWidth;
-        visibleDataCols.forEach(column => {
-          columnWidths[column] = Math.max(80, Math.round(contentBasedWidths[column] * shrinkFactor));
-        });
-      }
+      // Too narrow: the widest columns (usually `message`) give up space
+      // first so timestamps, levels and ids stay whole. See lib/column-fit.
+      Object.assign(
+        columnWidths,
+        shrinkColumnsToFit(
+          contentBasedWidths,
+          visibleDataCols,
+          containerWidth - columnWidths['select'] - columnWidths['expander']
+        )
+      );
     } else {
       visibleDataCols.forEach(column => {
         columnWidths[column] = contentBasedWidths[column];

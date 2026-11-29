@@ -290,12 +290,22 @@
   font-size: 12px;
   font-variant-numeric: tabular-nums;
 }
+/* Cells wrap at spaces only. Inheriting `overflow-wrap: anywhere` from the
+   answer lets Safari size a column narrower than its text, so neighbouring
+   columns print over each other. */
 .ls-agent-md th,
 .ls-agent-md td {
-  padding: 4px 10px 4px 0;
+  padding: 5px 14px 5px 0;
   border-bottom: 1px solid var(--ls-border);
   text-align: left;
+  vertical-align: top;
+  overflow-wrap: normal;
+  word-break: normal;
   white-space: nowrap;
+}
+.ls-agent-md th:last-child,
+.ls-agent-md td:last-child {
+  padding-right: 0;
 }
 .ls-agent-md th {
   font-weight: 600;
@@ -941,17 +951,14 @@
   }
 }
 
-/* Narrow windows: the dock covers the workspace instead of squeezing it. */
-@media (max-width: 820px) {
-  .ls-agent-dock {
-    left: var(--ls-rail-w);
-    width: auto !important;
-    border-left: 0;
-    box-shadow: none;
-  }
-  .ls-agent-dock-resize {
-    display: none;
-  }
+/* No room beside the log view (Home.tsx decides): the dock lies over the
+   workspace instead of squeezing it, at a width that keeps lines readable. */
+.ls-agent-dock.is-overlay {
+  width: min(calc(100vw - var(--ls-rail-w)), 560px);
+  box-shadow: -12px 0 32px -16px rgba(24, 24, 27, 0.45);
+}
+.ls-agent-dock.is-overlay .ls-agent-dock-resize {
+  display: none;
 }
 .ls-agent .ls-step.is-on-screen .ls-step-show:disabled {
   opacity: 1;
@@ -1511,6 +1518,8 @@
 }
 .ls-agent-md-table table {
   display: table;
+  width: max-content;
+  max-width: none;
   margin: 0;
 }
 
