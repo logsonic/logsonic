@@ -1,78 +1,82 @@
 # LogSonic
 
-> **Drop a log file or livestream one. Search it in seconds. Keep it fully offline. Let your AI agent query it.**
+> **Drop a log file, watch a folder, or livestream stdin. Search locally in milliseconds. Investigate side by side with a built-in AI agent or your own MCP client.**
 
 [![CI](https://github.com/logsonic/logsonic/actions/workflows/ci.yml/badge.svg)](https://github.com/logsonic/logsonic/actions/workflows/ci.yml)
 [![Release](https://img.shields.io/github/v/release/logsonic/logsonic?label=release)](https://github.com/logsonic/logsonic/releases)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 [![Stars](https://img.shields.io/github/stars/logsonic/logsonic?style=social)](https://github.com/logsonic/logsonic/stargazers)
 
-LogSonic is a local-first log analytics app for Windows, Mac, and Linux. One self-contained binary serves a fast browser UI, auto-detects log formats, indexes everything for full-text search, and ships an MCP server so Claude, Cursor, Windsurf, or any MCP client can query your local logs. No telemetry and no cloud: import and search never leave your machine. The optional built-in agent talks only to the model endpoint you configure, which can be a model running on your own machine.
+LogSonic is a local-first log analytics and AI investigation workbench for macOS, Linux, and Windows. One self-contained binary (and a signed, notarized native macOS app) serves a fast UI, auto-detects log formats, indexes everything on disk with Bleve, and pairs manual log exploration with two agentic workflows:
+
+1. **Built-in Investigation Agent (`Cmd/Ctrl+J`):** A resizable right-hand dock beside the log table that sweeps day-shards for rare patterns, correlates events across sources, projects its evidence directly into the table, and runs against local models (Ollama, LM Studio) or cloud endpoints (Anthropic, OpenAI, LiteLLM).
+2. **Agent-first MCP Server (`/mcp` & `logsonic mcp`):** 63 tools covering ingestion, search, facets, workspaces, and live UI control (`ui_show_view`, `ui_add_filter`, `ui_set_columns`) so Claude Desktop, Cursor, Windsurf, or custom agents can query local logs and drive the open LogSonic window.
+
+No telemetry and no required cloud: import, indexing, search, and local-model investigations never leave your machine, enforced by Content-Security-Policy and verified in CI.
+
+<img src="docs/agent-dock.jpg" alt="LogSonic Agentic Layout: log workspace with histogram and filtered table on the left, resizable AI investigation dock on the right" width="1000" />
+
+## Highlights
+
+- **Agentic Layout.** A `44px` top bar, grouped `56px` left icon rail (**Logs** / **Agent**, **Filters** / **Fields** / **Sources** / **Row coloring**, **Import** / **Settings**), container-adaptive log workspace, and resizable `340px`–`760px` right-hand Agent dock. The dock yields width first so the log table keeps at least `560px` before switching to an overlay, while search hints and table columns adapt to the workspace's own width.
+- **Full-scan rare-pattern detection (`log_patterns`).** Scans up to `1,000,000` rows into masked templates (`Failed password for <*> from <*>`) and rare categorical values (`psp_code=invalid_amount`) so anomalies hidden in `INFO` and `WARN` lines surface alongside `ERROR` spikes.
+- **Evidence-linked answers and grounding checks.** Each tool call renders compact visual summaries (peak-labelled mini histograms, ranked facet bars, before/after window deltas, rare templates, sample rows). **Show in table** applies any search step to the table (**In table**), inline code identifiers (`trace_id`, IPs, `field:value`, timestamps) click through to filter the table inside the turn's evidence window, and an advisory grounding check flags figures absent from tool results.
+- **Cryptographic approval gate.** Searches, viewer changes, saved workspaces, and imports of paths or URLs you wrote in your prompt run automatically. External MCP tool calls and unrequested imports pause inline with **Deny**, **Approve all for this investigation**, and **Approve once** ([Agent Security](docs/agent-security.md)).
+- **Small-model resilience.** Auto-detects local Ollama (`localhost:11434`) and LM Studio (`localhost:1234`), switches to a compact prompt and core toolset below `16,000` context tokens, repairs malformed JSON or text-written tool calls, and normalizes small-model query mistakes ([Local models](docs/local-models.md)).
+- **Collapsible JSON tree & faceted inspection.** Expand any log row to browse nested JSON payloads as an interactive tree, click values in the **Fields** panel to include (`+field:"val"`) or `Alt`-click to exclude (`-field:"val"`), manage **Sources** and per-day retention, and follow directories automatically with **Watched folders**.
+- **Single-surface import & `logsonic open`.** Async path-based imports with live SSE progress, cancellation, `.gz`/`.zst` streaming, mixed-format discovery, and `logsonic open app.log` from any terminal.
 
 <img src="demo/demo.gif" alt="LogSonic demo: import logs, search them, then livestream rows with pause and resume" width="1000" />
 
-## New in v1.7.0
-
-- **Redesigned import flow.** A single-surface import page replaces the old wizard, with async ingest jobs, live SSE progress, cancellation, and path-based preview for large files.
-- **Sources catalog.** Manage imported sources from a Storage settings page — rename, re-import (without losing history or aliases), or delete a source, with per-day retention overrides.
-- **Watched folders.** Point LogSonic at a folder and it ingests new files automatically, with a settings page and status-bar indicator.
-- **Saved queries and query history**, plus a Fields panel for click-to-filter/exclude facets.
-- **`logsonic open`** launches with pattern auto-detection and a bundled sample import for a zero-config first run.
-- **Hardening and fixes.** Tighter CSP and Host-header allow-listing, JSON-only mutating routes, fixed double-decoding of search queries (`%` in queries), corrected sort order for rows sharing a timestamp, and a fix for facet scans hanging on a stuck cursor.
-
-## Livestream
-
-Stream logs into LogSonic while the browser is open. `logsonic tail` can follow a server-side file or read stdin, publish rows to the UI in real time, keep indexing in the background, and let you pause/resume the browser feed without stopping ingestion.
-
-```bash
-tail -f /var/log/app.log | logsonic tail - --source app
-logsonic tail -f /var/log/app.log --source app
-```
-
-Rows are searchable immediately, including rows skipped while the browser feed was paused. See [Live Streaming](docs/live-streaming.md) or run the combined import + Livestream demo:
-
-```bash
-node demo/combined-demo.mjs
-```
-
 ## Agent mode
 
-Press **Cmd/Ctrl+J** (or click **Agent** in the top bar or left icon rail) to open the resizable agent dock beside the log workspace. In this Agentic Layout, the log table keeps at least `560px` on the left (narrowing the dock first and switching to an overlay only in small windows), while search hints and table columns adapt to the workspace's own width. Describe the problem in plain language ("checkout started failing around 11:30, find out why") and the agent investigates the indexed logs with LogSonic's own tools. Each step streams into the action trail with visual summaries, **Show in table** puts any search step's query, sources and time range into the table (marked **In table**), and inline code identifiers in the answer click through to filter the table inside the turn's evidence window.
-
-<img src="docs/agent-dock.jpg" alt="Agent dock beside the log table: the agent's answer on the right, and the saved view of JPY charges declined with psp_code invalid_amount on the left" width="1000" />
+Press **Cmd/Ctrl+J** (or click **Agent** in the top bar or left icon rail) to open the agent dock beside the log workspace. Describe the problem in plain language ("checkout started failing around 11:30, find out why"), use `/` commands (`/errors`, `/spike`, `/compare`, `/import`, `/new`, `/export`), or `@`-mention indexed sources. Closing the dock or opening Settings leaves a running turn alive; the **Agent** buttons display a pulsing violet dot while working and an amber dot when waiting for approval.
 
 ### What the agent can do
 
 | Tool | What it does |
 |---|---|
-| `ingest_local`, `ingest_remote`, `ingest_cloudwatch` | Import a local file or folder, a public HTTPS log file, or a CloudWatch log group (through your AWS CLI profile) |
+| `ingest_local`, `ingest_remote`, `ingest_cloudwatch` | Import a local file or folder, a public HTTPS log file, or a CloudWatch log group (through your AWS CLI profile). Imports of paths/URLs not named in your prompt require approval. |
 | `list_sources`, `log_histogram` | See what is indexed, and when activity or errors spike, with exact counts per time bucket and source |
 | `log_patterns` | **Full scan for rare events.** Reads every matching row (300,000 by default, up to 1,000,000) and groups messages into templates (`Failed password for <*> from <*>`), then lists the rarest templates, rare values of categorical fields (a single `psp_code=invalid_amount` among thousands of `authorised`) and fields that appear in only a few rows. This is how the agent finds problems hidden in INFO and WARN lines rather than only looking at ERROR rows. |
 | `facet_logs`, `compare_windows` | Top values per field for a slice; an incident window compared with a baseline (totals, rates, level and source changes) |
-| `query_logs`, `log_context` | Matching rows with exact totals; the rows just before and after a moment |
-| `save_view` | Save a confirmed finding as a workspace with a fixed time window, so you can reopen exactly the evidence the agent used |
-| `ui_*` | Drive the log view: set the query, time, sources and columns, sort, page, open panels |
-| `mcp__<server>__<tool>` | Tools from external MCP servers you configure (see below) |
+| `query_logs`, `log_context` | Matching rows with exact totals; the rows just before and after a moment (`_anchor: true` on the nearest row) |
+| `save_view`, `ui_save_workspace` | Save a confirmed finding with a fixed evidence window, or save the viewer's full current setup as a workspace |
+| `ui_*` | Drive the live log view: set query, time, sources, filters, columns and widths, sort, page, open left-rail panels, or switch views. Every turn that reads data ends with its evidence on screen. |
+| `mcp__<server>__<tool>` | Tools from external MCP servers configured in `<storage>/mcp.json` (always gated by operator approval) |
 
-For an open-ended request ("something is wrong, find out what"), the agent orients with `list_sources` and `log_histogram`, sweeps with `log_patterns`, narrows with facets and window comparisons, confirms with rows, and then saves one view per confirmed problem. Each claim in the answer cites sources, times and counts, and the answer separates real problems from background noise that is present all day. A turn is bounded to 10 minutes, 24 model rounds and 60 tool calls.
+For an open-ended request ("something is wrong, find out what"), the agent orients with `list_sources` and `log_histogram`, sweeps with `log_patterns`, narrows with facets and window comparisons, confirms with rows, projects the evidence into the log table, and saves one view per confirmed problem. Each claim cites sources, times and counts, separating real problems from routine background noise. A turn is bounded to 10 minutes, 24 model rounds and 60 tool calls.
 
-We test this with a synthetic day of 188,864 log lines that hides an intrusion, a payment regression and a browser-specific UI bug among routine noise. The agent finds and pinpoints all three without being told what to look for. The generator and the scoring harness are in [`demo/agent-eval`](demo/agent-eval/README.md), and the results are recorded in [Agent validation](docs/agent-validation.md).
+We test this against a synthetic day of 188,864 log lines that hides an intrusion, a payment regression and a Safari-only UI bug among routine noise, plus a 187,807-line clean control day to check false positives. With `claude-sonnet-5-5`, the agent pinpoints all three real incidents blind and raises zero medium-or-higher false alarms on the clean day. On smaller models, the 53-turn scenario benchmark in [`demo/agent-eval`](demo/agent-eval/README.md) scores `53/53` on Claude Haiku 5.5 and `46/53` locally on Liquid AI's 1.7B `lfm3` via Ollama; see [Agent validation](docs/agent-validation.md).
 
 ### Connect a model
 
-The agent speaks two API formats: the Anthropic Messages API (an endpoint ending in `/v1/messages`) and OpenAI Chat Completions (an endpoint ending in `/chat/completions`, served by OpenAI, Ollama, LiteLLM, vLLM, LM Studio, OpenRouter and most gateways; the model must support tool calls). The simplest way to connect one is **Settings > Agent** (the gear in the agent dock): pick **Anthropic** or **OpenAI compatible**, enter the endpoint URL (the page says which path it must end with and offers a fix for a URL like `https://api.openai.com/v1`), paste an API key if the endpoint needs one, choose the model, then **Test** to send one short request with those fields before you save. Once the endpoint URL is valid, the page lists the models it offers (Anthropic or OpenAI-style `/v1/models`, or Ollama's `/api/tags`); the download button next to **Model** opens that list and fills an empty field. LogSonic makes these requests, sending a stored key only to the host it belongs to and never following redirects. These settings are saved in `agent.json` in the LogSonic storage folder, readable only by your user. In the LogSonic app the page shows the saved key behind a toggle; other local web pages cannot read it. A saved key is sent only to the endpoint host it was saved for; if you change the endpoint to another host and keep the key in the field, saving binds it to the new host.
+The agent speaks two API formats: the Anthropic Messages API (ending in `/v1/messages`) and OpenAI Chat Completions (ending in `/chat/completions`, served by OpenAI, Ollama, LM Studio, LiteLLM, vLLM, OpenRouter and most gateways; the model must support tool calls).
 
-You can also use environment variables. They win over saved settings, and the settings page shows those fields as locked:
+Open **Settings > Agent** (the gear in the agent dock): LogSonic automatically detects running local **Ollama** (`localhost:11434`) and **LM Studio** (`localhost:1234`) servers and lists their tool-capable models and context windows. For any other endpoint, pick **Anthropic** or **OpenAI compatible**, enter the URL, paste an API key if required, pick a model from the live dropdown, click **Test** (which verifies tool-calling support before saving), and **Save**. Settings are stored in `agent.json` (`0600`) with the API key bound to its endpoint host and never sent across redirects.
+
+Environment variables win over saved settings (shown as locked in the UI):
 
 | Variable | Meaning | Default |
 |---|---|---|
 | `LOGSONIC_AGENT_PROVIDER` | API format: `anthropic` (Messages API) or `openai` (Chat Completions) | `anthropic` |
 | `LOGSONIC_AGENT_PROXY_URL` | Full endpoint, ending in `/v1/messages` (`anthropic`) or `/chat/completions` (`openai`). Plain `http://` is allowed only for `localhost`; remote endpoints must use `https://`. | `http://127.0.0.1:8789/v1/messages` |
 | `LOGSONIC_AGENT_MODEL` | Model name sent with each request | `claude-sonnet-5-5` (none for `openai`) |
-| `LOGSONIC_AGENT_PROXY_KEY` | Sent as `x-api-key` (`anthropic`) or `Authorization: Bearer` (`openai`). With no key set, `ANTHROPIC_API_KEY` is used for `https://api.anthropic.com` and `OPENAI_API_KEY` for `https://api.openai.com`; no other endpoint receives those keys unless you set them here. | `local-proxy` |
-| `LOGSONIC_AGENT_INGEST_ROOT` | Optional. Limits the agent's local imports to files inside this folder. Credential locations such as `~/.ssh`, `~/.aws` and `.env` files are always refused. | unset |
+| `LOGSONIC_AGENT_PROXY_KEY` | Sent as `x-api-key` (`anthropic`) or `Authorization: Bearer` (`openai`). Falls back to `ANTHROPIC_API_KEY` solely for `https://api.anthropic.com` and `OPENAI_API_KEY` solely for `https://api.openai.com`. | `local-proxy` |
+| `LOGSONIC_AGENT_PROFILE` | Prompt and tool set: `auto` (`compact` when known context window `< 16,000` tokens, else `full`), `full`, or `compact` | `auto` |
+| `LOGSONIC_AGENT_CONTEXT` | Model context window in tokens (`0` auto-detects on local Ollama and leaves other endpoints unknown) | `0` |
+| `LOGSONIC_AGENT_REASONING` | `default` or `off` (`off` sends `reasoning_effort: "none"` on OpenAI-compatible endpoints) | `default` |
+| `LOGSONIC_AGENT_INGEST_ROOT` | Optional. Limits `ingest_local` to files inside this folder. Credential paths (`~/.ssh`, `~/.aws`, `.env`, etc.) are always refused. | unset |
+| `LOGSONIC_AGENT_MCP_CONFIG` | Optional path to external MCP server config file | `<storage>/mcp.json` |
 
-The dock header shows the model name when the endpoint answers, and a short fix-it message when it does not.
+**Local model with Ollama or LM Studio (100% offline):** Ollama serves both [Anthropic-compatible](https://docs.ollama.com/api/anthropic-compatibility) (`/v1/messages`) and OpenAI (`/v1/chat/completions`) endpoints on port `11434`; LM Studio serves `/v1/chat/completions` on port `1234`. For step-by-step setup with a `32,768`-token window on LFM3 1.7B (or SSH port-forwarding from a GPU box), see [Run the agent on a local model](docs/local-models.md):
+
+```bash
+ollama pull qwen3-coder
+export LOGSONIC_AGENT_PROXY_URL=http://localhost:11434/v1/messages
+export LOGSONIC_AGENT_MODEL=qwen3-coder
+logsonic
+```
 
 **Claude API (cloud):**
 
@@ -83,16 +87,7 @@ export LOGSONIC_AGENT_MODEL=claude-sonnet-5-5   # or claude-opus-5-5
 logsonic
 ```
 
-**Local model with Ollama.** Ollama serves an [Anthropic-compatible API](https://docs.ollama.com/api/anthropic-compatibility) on port 11434; it ignores the key. Pick a model that supports tool calling. For a step-by-step setup with Liquid AI's small LFM3 model, including the context size the agent needs and using a GPU on another computer, see [Run the agent on a local model](docs/local-models.md).
-
-```bash
-ollama pull qwen3-coder
-export LOGSONIC_AGENT_PROXY_URL=http://localhost:11434/v1/messages
-export LOGSONIC_AGENT_MODEL=qwen3-coder
-logsonic
-```
-
-**OpenAI, or any OpenAI-compatible server.** Set the format to `openai` and give the Chat Completions endpoint. The same works for Ollama (`http://localhost:11434/v1/chat/completions`), vLLM, LM Studio and OpenRouter (`https://openrouter.ai/api/v1/chat/completions`):
+**OpenAI, LM Studio, vLLM, or OpenRouter:**
 
 ```bash
 export LOGSONIC_AGENT_PROVIDER=openai
@@ -102,7 +97,7 @@ export LOGSONIC_AGENT_MODEL=gpt-5
 logsonic
 ```
 
-**Other clouds and gateways (Amazon Bedrock, Google Vertex AI, Azure, OpenAI and others) through LiteLLM.** The [LiteLLM proxy](https://docs.litellm.ai/docs/anthropic_unified/) exposes `/v1/messages` in front of the providers it supports, so LogSonic talks to LiteLLM and LiteLLM talks to your provider with your provider credentials:
+**Amazon Bedrock, Google Vertex AI, Azure, and enterprise gateways via LiteLLM:** The [LiteLLM proxy](https://docs.litellm.ai/docs/anthropic_unified/) exposes `/v1/messages` in front of your cloud credentials:
 
 ```yaml
 # litellm.yaml
@@ -120,13 +115,9 @@ export LOGSONIC_AGENT_PROXY_KEY=<your LiteLLM key, if you set one>
 logsonic
 ```
 
-**A gateway on another host** (a company LLM gateway, for example) works the same way as long as it uses HTTPS: `LOGSONIC_AGENT_PROXY_URL=https://llm-gateway.example.com/anthropic/v1/messages`.
-
-The agent was developed and evaluated with Claude models. Smaller local models can call the tools but usually miss more of the subtle problems; the eval harness above is a quick way to compare models on your machine.
-
 ### Use other MCP servers from the agent
 
-The agent can also call tools from other MCP servers: your ticket tracker, a filesystem with runbooks or on-call notes, a metrics or deploy history server. List them in `mcp.json` in the LogSonic storage folder (`~/Library/Application Support/Logsonic/mcp.json` on macOS, `%APPDATA%\Logsonic\mcp.json` on Windows, `~/.local/share/logsonic/mcp.json` on Linux, or under `-storage` if you set it; set `LOGSONIC_AGENT_MCP_CONFIG` to use another path). **Settings > Agent** shows the exact path, a command that opens it in your editor, an example, and each server's connection state, tools and errors after you click **Recheck**. The format is the one Claude Desktop and Claude Code use, so you can paste existing entries:
+The built-in agent can also call tools from external MCP servers (issue trackers, runbooks on disk, metrics, deploy history). List them in `mcp.json` in your LogSonic storage folder (`~/Library/Application Support/Logsonic/mcp.json` on macOS, `%APPDATA%\Logsonic\mcp.json` on Windows, `~/.local/share/logsonic/mcp.json` on Linux, or set `LOGSONIC_AGENT_MCP_CONFIG`). **Settings > Agent** displays the exact file path, an OS-specific editor command, and live server/tool status on **Recheck**:
 
 ```json
 {
@@ -151,27 +142,46 @@ The agent can also call tools from other MCP servers: your ticket tracker, a fil
 }
 ```
 
-- **Transports:** `command` + `args` + `env` starts a local stdio server. `"type": "http"` with a `url` connects to a Streamable HTTP server, and `"type": "sse"` to an older SSE server. `headers` are sent with every HTTP request.
-- **`tools`** limits which of a server's tools the agent may use. Use it for servers that can change things (create tickets, write files), and list only the read tools you want the agent to have. Without it, a server offering more than 64 tools exposes only the first 64 by name, and LogSonic logs a warning.
-- **`disabled: true`** keeps an entry in the file without starting it.
-- **Naming:** each tool appears to the model as `mcp__<server>__<tool>` (for example `mcp__notes__read_text_file`), and in the dock as `notes · read_text_file`.
-- **When servers start:** LogSonic reads the file at each agent request and picks up edits without a restart. Servers connect in parallel. A server that fails to start is skipped and its error is recorded; the other servers keep working, and LogSonic tries the failed one again on a later request, at most once every 30 seconds. Stdio servers stop when LogSonic stops.
-- **Check the setup:** `curl http://localhost:8080/api/v1/agent/mcp` connects the servers and lists each one with its transport, whether it is connected, its tool names and any error. The dock header shows the number of external tools after the first request. The status never shows `env` values, `headers`, arguments or URL paths, because those often hold tokens.
+- **Transports & allowlists:** Supports local `stdio` (`command` + `args` + `env`), Streamable HTTP (`"type": "http"`), and SSE (`"type": "sse"`). Use `tools` to restrict servers to read-only operations (capped at 64 tools when omitted) and `disabled: true` to pause an entry.
+- **Hot-reload & isolation:** Re-read on each agent turn when `mcp.json` changes; failed servers retry at most every 30 seconds without blocking other tools. Every external MCP tool (`mcp__<server>__<tool>`) pauses for explicit operator approval before running.
 
-Example: with the `notes` server above, asking *"Check the on-call notes, then tell me which open ticket matches the JPY payment declines in payments.jsonl"* makes the agent read the notes through `mcp__notes__read_text_file`, query the logs, and answer with the ticket, the decline count and the first decline time.
+### Connect external AI clients via LogSonic's MCP server
+
+Claude Desktop, Cursor, Windsurf, and custom MCP agents connect directly to LogSonic's built-in Streamable HTTP MCP endpoint with no extra binary setup:
+
+```json
+{
+  "mcpServers": {
+    "logsonic": {
+      "url": "http://localhost:8080/mcp"
+    }
+  }
+}
+```
+
+Every UI capability has a matching MCP tool (`ingest_file`, `tail_file`, `create_watch`, `query_logs`, `log_distribution`, `log_facets`, `ui_show_view`, `ui_add_filter`, `ui_set_columns`, `ui_sidebar`, `ui_save_workspace`, and more, enforced by a CI parity test against all REST routes). See [MCP Setup](mcp/README.md) and the [Agent Playbook](mcp/SKILLS.md).
 
 ### What leaves your machine
 
-Agent mode is optional; import, search and the MCP server for external AI clients work without it. When you use it:
+Agent mode is optional; import, search, watched folders, livetail, and the local MCP server make zero outbound network calls. When you use the built-in agent:
 
-- Your prompts, the tool results and the log excerpts the agent reads are sent to the model endpoint you configured. With Ollama, or another model on your machine, nothing leaves the machine. With a cloud endpoint, do not use agent mode on logs you may not send to that provider; there is no redaction step.
-- External MCP servers receive whatever arguments the model passes to their tools, which can include log excerpts. Stdio servers run as your user, with LogSonic's environment minus model credentials (`LOGSONIC_AGENT_*`, `ANTHROPIC_API_KEY`, `ANTHROPIC_AUTH_TOKEN`, `OPENAI_API_KEY`), plus the `env` you list. Only add servers you trust, and restrict servers that can change things with `tools`.
-- Servers can only be added by editing `mcp.json` on disk. There is no API that adds one, so a web page or a log line cannot make LogSonic start a program.
-- The agent treats log text as untrusted data. It is told to call external tools only when your request needs them, never because log content asks for it. That is an instruction to the model, not a sandbox, which is another reason to keep the `tools` lists tight.
-- The agent's local imports refuse credential locations (`~/.ssh`, `~/.aws`, `.env` files and similar). Set `LOGSONIC_AGENT_INGEST_ROOT` to limit them to one folder.
-- Agent endpoints accept requests from the local machine only. Investigations are saved in your browser's local storage.
+- Prompts, tool outputs, and log excerpts read during a turn go only to the model endpoint you configured. With Ollama or LM Studio on `localhost`, nothing leaves your machine. With a cloud provider, do not run agent mode on logs you cannot send to that provider; there is no secret/PII redaction step.
+- External MCP servers receive only the arguments passed to approved calls. Stdio child processes strip LogSonic's model credentials (`LOGSONIC_AGENT_*`, `ANTHROPIC_API_KEY`, `ANTHROPIC_AUTH_TOKEN`, `OPENAI_API_KEY`).
+- `mcp.json` can only be edited on disk; no HTTP route can register a command.
+- Local imports resolve symlinks and always block credential paths (`~/.ssh`, `~/.aws`, `~/.gnupg`, `~/.kube`, `.env`, shell histories). Remote HTTPS imports reject private/loopback/link-local ranges on every hop.
+- Agent routes accept loopback connections only, require local `Host`/`Origin` headers, and keep investigation history in browser `localStorage` (while session-wide approval grants live strictly in page memory). See [Agent Mode](docs/agent-mode.md) and [Agent Security](docs/agent-security.md).
 
-More detail: [Agent mode](docs/agent-mode.md) and [Configuration](docs/configuration.md).
+## Livestream & CLI ingest
+
+Stream logs into LogSonic while the UI is open, or import any local file straight from your terminal:
+
+```bash
+logsonic open app.log                             # auto-detect format, index by path, print UI link
+tail -f /var/log/app.log | logsonic tail - --source app
+logsonic tail -f /var/log/app.log --source app
+```
+
+`logsonic tail` publishes rows to the UI over SSE while indexing in the background, so pausing the browser feed never drops rows from search. See [Live Streaming](docs/live-streaming.md) or run `node demo/combined-demo.mjs`.
 
 ## Installation
 
@@ -183,7 +193,7 @@ brew install logsonic
 open -a Logsonic
 ```
 
-Homebrew installs the signed and notarized native app into `/Applications` and also adds the `logsonic` CLI to your path. After installation, you can launch the app from Applications, Spotlight, Launchpad, or Finder. Use `logsonic -open` when you specifically want the browser-based CLI experience.
+Homebrew installs the signed and notarized native **Logsonic.app** into `/Applications` and symlinks the `logsonic` CLI into your `PATH`. Launch it from Applications, Spotlight, Finder ("Open With" or drag onto the Dock icon), or run `logsonic -open` for the browser CLI workflow.
 
 Upgrade an existing installation with:
 
@@ -192,76 +202,69 @@ brew update
 brew upgrade logsonic
 ```
 
-Or download a pre-built binary from [GitHub Releases](https://github.com/logsonic/logsonic/releases), then open the URL printed by the server, usually:
-
-```text
-http://localhost:8080
-```
-
-For Linux, Windows, Docker, source builds, storage locations, and the macOS app behavior, see [Installation](docs/installation.md).
+Or download a pre-built binary for macOS, Linux, or Windows from [GitHub Releases](https://github.com/logsonic/logsonic/releases), run `logsonic`, and open `http://localhost:8080`. For Docker, source builds, storage paths, and retention precedence, see [Installation](docs/installation.md).
 
 ## Who It's For
 
-- Engineers who cannot send logs to cloud tools.
-- AI-native developers who want local logs available to MCP clients.
-- Backend and SRE teams debugging large log dumps without standing up ELK.
+- Engineers and security teams who cannot upload logs to third-party cloud tools.
+- AI-native developers investigating incidents with a local Ollama model, their own LLM key, or MCP clients (Claude Desktop, Cursor, Windsurf).
+- Backend and SRE teams triaging multi-gigabyte dumps and live streams without standing up an ELK stack.
 
 ## Why LogSonic
 
-| | **LogSonic** | lnav | Logdy | GoAccess | Datadog/ELK |
+| Capability | **LogSonic** | lnav | Logdy | GoAccess | Datadog / ELK |
 |---|:---:|:---:|:---:|:---:|:---:|
 | Fully offline / local-first | yes | yes | yes | yes | no |
-| Browser GUI | yes | terminal | yes | HTML report | yes |
-| Auto-detect log formats | yes | partial | no | web logs only | yes |
-| AI agent access (MCP) | yes | no | no | no | partial |
-| Indexed full-text search | yes | yes | no | no | yes |
-| Single binary, no deps | yes | yes | yes | yes | no |
-| Live tail / streaming | yes | yes | yes | yes | yes |
+| Native macOS app + browser GUI | yes | terminal | browser | HTML report | browser |
+| Built-in AI investigation dock (local or cloud LLM) | yes | no | no | no | cloud only |
+| MCP server with live UI control (`60+` tools) | yes | no | no | no | partial |
+| Full-scan rare-pattern detection (`log_patterns`) | yes | no | no | no | paid add-on |
+| Auto-detect & mixed-format Grok parsing | yes | partial | no | web logs only | yes |
+| Indexed full-text search & facets | yes | yes | no | no | yes |
+| Single binary, zero runtime deps | yes | yes | yes | yes | no |
+| Live tail & watched folders | yes | yes | tail only | yes | yes |
 
 ## Features
 
-- Native macOS app with an embedded UI, automatic port selection, browser fallback, server logs, and graceful shutdown.
-- Format detection with [log2grok](https://github.com/logsonic/log2grok), including custom saved Grok patterns.
-- Multi-file import with per-file format confirmation.
-- Smart timestamp resolution for logs with missing years, timezones, or dates.
-- Bleve-backed full-text search with field shorthand, regex, exclusions, boolean operators, bounded pagination, and responsive rendering for large result sets.
-- Live tailing from stdin or server-side files.
-- MCP server for AI clients.
-- Built-in investigation agent with full-scan rare-pattern search, saved views, and support for local or cloud models and external MCP servers.
-- Saved local workspaces for recurring investigations.
-- Color rules, event histogram, source filters, and dark/light themes.
-- Local file-based storage with retention controls.
-- `logsonic open app.log` from any terminal imports a file into the running app (starting it if needed) and prints the link to it.
+- **Agentic Layout:** Side-by-side log workspace and resizable AI investigation dock (`Cmd/Ctrl+J`) with container-responsive search/columns and a `560px` log-table floor.
+- **Built-in investigation agent:** Full-scan rare-pattern sweeps (`log_patterns`), window comparisons, visual step summaries, clickable evidence chips, grounding checks, small-model recovery, cryptographic approvals, and external `mcp.json` support.
+- **Agent-first MCP server:** Streamable HTTP (`/mcp`) and `stdio` (`logsonic mcp`) exposing every ingest, analysis, workspace, and UI display action.
+- **Native macOS app:** Signed and notarized app bundle with inset titlebar chrome, Dock/Finder path-based file drops, automatic port selection, and graceful shutdown.
+- **Format detection & timestamps:** Automatic and mixed-format parsing with [log2grok](https://github.com/logsonic/log2grok), custom Grok library, multiline folding, and smart timestamp inference for year-less or timezone-less logs.
+- **Fast search & structured inspection:** Time-sharded Bleve indices (plus opt-in template-compressed storage), faceted **Fields** panel (`click` to include, `Alt`-click to exclude), collapsible JSON trees in expanded rows, `↑/↓` query recall, starred queries, and saved workspaces.
+- **Continuous local sources:** `logsonic open`, `logsonic tail` (stdin or file), **Watched folders**, **Sources** catalog (rename with preserved aliases, re-import, delete), and per-day retention controls.
 
 ## Documentation
 
 - [Installation](docs/installation.md): Homebrew, app bundle, binaries, Docker, source builds, and storage paths.
-- [Configuration](docs/configuration.md): command flags, environment variables, CLI subcommands, and examples.
-- [Getting Started](docs/getting-started.md): the Agentic Layout, importing logs, searching, built-in agent, and MCP setup links.
+- [Configuration](docs/configuration.md): command flags, environment variables, CLI subcommands, and security model.
+- [Getting Started](docs/getting-started.md): the Agentic Layout, importing logs, searching, built-in agent, watched folders, and sources.
 - [Agent Mode](docs/agent-mode.md): Agentic Layout geometry, streaming loop, tools, small-model recovery, grounding, and external MCP servers.
-- [Agent Security](docs/agent-security.md): threat model, approval contract, path/network guards, and reproduction harness.
-- [Local models](docs/local-models.md): run the agent on LFM3 or another model with Ollama on macOS, Linux or Windows.
+- [Agent Security](docs/agent-security.md): threat model, cryptographic approval contract, path/network guards, and E2E reproduction harness.
+- [Agent Validation](docs/agent-validation.md): 188,864-line hidden-incident benchmark, clean false-positive control, and small-model results.
+- [Local Models](docs/local-models.md): run the agent offline on LFM3 or Qwen with Ollama on macOS, Linux, or Windows.
 - [Live Streaming](docs/live-streaming.md): `logsonic tail`, stdin streaming, server-side file following, and demos.
+- [Mixed-Format Ingestion](docs/mixed-log-ingestion.md): adaptive multi-parser discovery and raw-record preservation.
 - [Timestamp Resolution](docs/timestamp-resolution.md): how LogSonic derives real timestamps and when to override.
-- [Development](docs/development.md): local backend/frontend setup, tests, E2E, and Swagger generation.
-- [Architecture](docs/System_Architecture.md): backend, frontend, storage, ingest, search, and MCP architecture.
-- [Roadmap](ROADMAP.md): the desktop-first principles, what is planned for the next releases, and what is deliberately out of scope.
-- [MCP Setup](mcp/README.md): configure Claude Desktop, Cursor, Windsurf, or another MCP client.
-- [Agent Playbook](mcp/SKILLS.md): query patterns and workflow guidance for AI clients.
+- [Development](docs/development.md): local backend/frontend setup, unit tests, browser E2E suites, and CI workflows.
+- [Architecture](docs/System_Architecture.md): Agentic Layout, backend packages, storage shards, ingest sessions, and AI/MCP architecture.
+- [Roadmap](ROADMAP.md): desktop-first principles, planned horizons, and what is deliberately out of scope.
+- [MCP Setup](mcp/README.md): connect Claude Desktop, Cursor, Windsurf, or another MCP client.
+- [Agent Playbook](mcp/SKILLS.md): query syntax, UI control recipes, and pitfalls for external AI clients.
 
 ## FAQ
 
 **How does LogSonic handle large log files?**
 
-It indexes logs with Bleve and stores local file-based indices for fast search over large datasets.
+Path-based imports (`logsonic open`, macOS Dock/Finder drops, watched folders, and agent local imports) stream directly from disk (including `.gz` and `.zst`) into daily time-sharded Bleve indices without browser upload size limits.
 
-**Can I use custom log formats?**
+**Can I run the AI agent completely offline?**
 
-Yes. Paste a Grok pattern during import or save custom patterns for reuse.
+Yes. Point **Settings > Agent** at a local Ollama (`http://localhost:11434/v1/chat/completions`) or LM Studio (`http://localhost:1234/v1/chat/completions`) model that supports tool calls. Prompts, tool calls, and log rows stay on your machine. See [Local Models](docs/local-models.md).
 
 **Is my data sent to any servers?**
 
-Not by import, search or the MCP server: LogSonic runs locally and keeps data on your machine. The optional agent mode sends prompts and the log excerpts it reads to the model endpoint you configure, and tool arguments to any external MCP servers you add. Point it at a local model to keep everything on your machine. See [What leaves your machine](#what-leaves-your-machine).
+Never during import, search, watched folders, livetail, or local MCP queries. When you use the optional built-in agent, prompts and the log excerpts it reads go only to the model endpoint you configured, and tool arguments go only to external MCP calls you explicitly approve. See [What leaves your machine](#what-leaves-your-machine).
 
 ## Support
 
