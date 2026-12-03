@@ -17,7 +17,7 @@ After that one-time build, backend-only iteration (`go run .`, `./scripts/dev.sh
 
 ## Backend
 
-Go 1.26.6 or later is required. For hot reload:
+Go 1.26.11 or later is required. For hot reload:
 
 ```bash
 go install github.com/air-verse/air@latest
@@ -87,7 +87,7 @@ node e2e-test.mjs
 node e2e-comprehensive.mjs
 ```
 
-Pass `--headed` to open a visible browser window.
+Pass `--headed` to open a visible browser window. For the agent dock and approval security boundary, build a backend binary and run `node demo/agent-security-e2e.mjs` from the repository root (see [Agent security](agent-security.md#reproduce)).
 
 ## Continuous integration
 
@@ -100,6 +100,7 @@ Three workflows, not one — `ci.yml` is the PR gate; `docs.yml` and `nightly.ym
 | Job | What it runs |
 |-----|--------------|
 | `go` | `go build`, `go vet`, `staticcheck` (pinned), `go test -race ./...`, a Swagger drift check (`swag init` must produce no diff under `backend/docs/`), `govulncheck` |
+| `go-agent-platforms` | `go test` on `windows-latest` and `macos-latest` for `pkg/server/handlers`, `pkg/agentmcp`, and `pkg/server` (`Agent|ChildEnv`) to verify cross-platform path rules and child environments |
 | `web` | `npm ci`, `npm run build`, `vitest run --coverage` (report uploaded as an artifact); `tsc` and `eslint` on changed files are **non-blocking** until their pre-existing baselines are cleared, and the whole-tree counts are written to the job summary |
 | `api-types` | `node .github/scripts/check-api-types.mjs` (+ its own `node --test`) — checks every Go JSON field name in `backend/pkg/types/types.go` appears as a property name *somewhere* in `frontend/src/lib/api-types.ts`, on any interface. **Warn-only for now** (blocking after one release, per the spec): it's a name-presence check, not a structural one — it can't tell a field mirrored on the wrong interface from a correct mirror, only catch a name missing everywhere |
 | `swift` | `backend/scripts/test-macos-app.sh` on a macOS runner: compiles the shell for both architectures, runs the `ListeningURL` and `DragStrip` tests, builds and validates an ad-hoc app |

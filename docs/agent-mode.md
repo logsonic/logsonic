@@ -1,10 +1,28 @@
-# Agent mode prototype
+# Agent mode and the Agentic Layout
 
-The agent is a resizable dock on the right of the log view. The header Agent
-button, the icon rail and Cmd/Ctrl+J toggle it; `#/agent` still works as a link
-that opens the dock. Search, chart, table, sidebar and status bar stay visible
-on the left, so the agent can drive the table while the operator watches it.
-Below 820px the dock covers the workspace instead of squeezing the table.
+The Agentic Layout places a resizable agent dock on the right of the log
+workspace so conversation and raw log evidence stay side by side:
+
+- **Top bar (`44px`):** Shows the active view (`Log explorer` or the open side
+  panel), **+ Import**, **Agent `⌘J`**, theme toggle, and **Workspace options**.
+- **Left icon rail (`56px`):** Groups primary views (**Logs**, **Agent**),
+  inspection panels (**Filters**, **Fields**, **Sources**, **Row coloring**;
+  resizable `240px`–`640px`), and bottom pages (**Import**, **Settings**).
+- **Adaptive log workspace:** Holds the search bar, collapsible **Event
+  distribution** chart (`aria-expanded` toggle), log table, and status bar. The
+  agent dock (`340px`–`760px`, default `420px`) leaves at least `560px` for the
+  log workspace by narrowing itself first (`windowWidth - leftOffset - 560`),
+  and switches to overlay mode (`.is-overlay`) only when less than `340px`
+  remains. Because both the left panel and the agent dock take width from the
+  logs, the workspace adapts to its own container width rather than the window:
+  below `900px` (or `720px` window height) search hints collapse to a single
+  scrolling line shown on focus, below `780px` the search box takes a full row
+  above the time range and Search button, and column fitting (`lib/column-fit`)
+  shrinks the widest columns first so timestamps, levels and IDs stay whole.
+  Popovers, menus and dialogs sit above the dock (`z-index` 80 above dock 55).
+- **Opening the dock:** Toggle it with the top-bar **Agent** button, the left
+  rail **Agent** icon, or `Cmd/Ctrl+J`; `#/agent` also opens the dock over the
+  log view.
 
 Replies stream. Each tool call appears in the action trail as soon as it
 starts, with a spinner until its result arrives, and answer text appears token
@@ -15,8 +33,8 @@ step currently driving the table, whether applied by the operator or by a
 `ui_*` tool, is marked "In table".
 
 A running turn belongs to the page, not to the dock: closing the dock, opening
-Settings or pressing Cmd/Ctrl+J leaves it running, and the Agent button shows
-a dot while a turn runs or an approval waits. Only Stop (Esc anywhere in the
+Settings or pressing Cmd/Ctrl+J leaves it running, and both Agent buttons show
+a pulsing accent dot while a turn runs or an amber dot when an approval waits. Only Stop (Esc anywhere in the
 dock), deleting the investigation or leaving the page ends it. A stopped turn
 keeps its partial text and finished steps.
 
@@ -539,7 +557,7 @@ The per-server `tools` allowlist further limits the tools available. See
 
 Configuration and exact runnable instructions are in `demo/agent-README.md`.
 Conversation state is held by the frontend in localStorage on this machine.
-The prototype does not promise exhaustive anomaly detection, SSH collection or
+Agent mode does not promise exhaustive anomaly detection, SSH collection or
 continuous AWS subscription. LogSonic's own tools are bounded reads and
 additive ingestion with no general command execution tool; external MCP
 servers add only the tools the user configured.

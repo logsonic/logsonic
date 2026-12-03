@@ -2,7 +2,7 @@
 
 ## 1. Executive Summary
 
-LogSonic is an offline-first, desktop log analytics tool built as a single self-contained Go binary that embeds a React SPA frontend. It ingests logs from local files, parses them with Grok patterns, stores rows in time-sharded indexes, and provides full-text search with visualization. Bleve remains the default storage engine; an opt-in template-compressed experiment stores compressed segments and rebuilds an in-memory Bleve search index. An MCP server extension allows external AI agents (Claude Desktop, Cursor, Windsurf) to query logs programmatically.
+LogSonic is an offline-first, desktop log analytics tool built as a single self-contained Go binary that embeds a React SPA frontend. It ingests logs from local files, live streams, and watched folders, parses them with Grok patterns, stores rows in time-sharded indexes, and provides full-text search with visualization inside an Agentic Layout (left icon rail, adaptive log workspace, and resizable right-hand AI investigation dock). Bleve remains the default storage engine; an opt-in template-compressed experiment stores compressed segments and rebuilds an in-memory Bleve search index. LogSonic ships both a built-in Go MCP server (`/mcp` over Streamable HTTP and `logsonic mcp` over stdio) for external AI clients (Claude Desktop, Cursor, Windsurf) and an optional built-in investigation agent that connects to any Anthropic or OpenAI-compatible model endpoint (including local Ollama and LM Studio models) and external MCP servers.
 
 ---
 
@@ -11,88 +11,97 @@ LogSonic is an offline-first, desktop log analytics tool built as a single self-
 ```mermaid
 graph TB
     subgraph "User Layer"
-        Browser["Browser UI<br/>(React + Vite + TailwindCSS)"]
-        MCP_Client["MCP Client<br/>(Claude Desktop / Cursor)"]
+        Browser["Browser / Native App UI<br/>(Agentic Layout: Workspace + Agent Dock)"]
+        MCP_Client["External MCP Client<br/>(Claude Desktop / Cursor)"]
     end
 
     subgraph "Server Layer (Go Binary)"
         Router["Chi Router<br/>+ Middleware Stack"]
         Static["Embedded Static<br/>File Server (SPA)"]
-        Handlers["Handler Layer"]
+        Handlers["Handler Layer<br/>(Search, Ingest, Live, Agent)"]
+        MCP_Server["Built-in MCP Server<br/>(pkg/mcp: /mcp HTTP + stdio)"]
+        AgentMCP["External MCP Client Manager<br/>(pkg/agentmcp)"]
         Tokenizer["Grok Tokenizer"]
-        Storage["Bleve Storage Engine"]
+        Storage["Bleve / Template Storage Engine"]
+    end
+
+    subgraph "External Optional Endpoints"
+        ModelAPI["Model Endpoint<br/>(Local Ollama / LM Studio / Cloud HTTPS)"]
+        ExtMCP["Configured External MCP Servers<br/>(mcp.json)"]
     end
 
     subgraph "Persistence"
         LevelDB["LevelDB / Scorch<br/>(Time-Sharded .bleve indices)"]
-        GrokJSON["grok.json<br/>(Pattern Registry)"]
+        GrokJSON["grok.json, sources.json,<br/>agent.json (0600), mcp.json"]
     end
 
-    Browser -->|"REST API"| Router
-    MCP_Client -->|"stdio"| MCP_Server
-    MCP_Server["MCP Server<br/>(Node.js / FastMCP)"] -->|"HTTP"| Router
+    Browser -->|"REST + SSE"| Router
+    MCP_Client -->|"Streamable HTTP / stdio"| MCP_Server
+    MCP_Server --> Router
 
     Router --> Static
     Router --> Handlers
     Handlers --> Tokenizer
     Handlers --> Storage
+    Handlers -->|"Optional Agent Mode"| ModelAPI
+    Handlers --> AgentMCP --> ExtMCP
 
     Storage --> LevelDB
     Handlers --> GrokJSON
-    Tokenizer -->|"elastic/go-grok"| Tokenizer
+    Tokenizer -->|"logsonic/log2grok"| Tokenizer
 ```
 
 ---
 
-## 3. Frontend Architecture
+## 3. Frontend Architecture (Agentic Layout)
+
+The main route (`Home.tsx`) uses an Agentic Layout so manual log analysis and AI-driven investigation share one screen without hiding evidence:
+
+- **Top bar (`44px`):** Brand cell (`56×44`, or `124×44` in `Logsonic.app` to clear macOS traffic lights), active view label, `+ Import`, `Agent ⌘J` toggle (with live running/approval indicator dot), theme control, and workspace options.
+- **Left icon rail (`56px`):** Primary modes (`Logs`, `Agent`), collapsible inspection side panels (`Filters`, `Fields`, `Sources`, `Row coloring`; `240px`–`640px`), and bottom routes (`Import`, `Settings`).
+- **Container-adaptive log workspace (`@container workspace`):** Holds `LogSearch`, `LogDistributionChart`, `LogViewer` (virtualized table with `column-fit` width budgeting and expandable `JsonTree` rows), and `StatusBar`. Adapts to its own container width at `900px` and `780px` rather than viewport width because both side panels and the agent dock share horizontal space.
+- **Right-hand Agent dock (`340px`–`760px`, default `420px`):** Streams tool steps, compact visual result cards (`StepResultView`), inline approval prompts (`ApprovalCard`), and grounded answers whose inline code identifiers filter the table on click. Yields its own width first to keep at least `560px` for the log workspace, switching to `.is-overlay` when less than `340px` remains.
 
 ```mermaid
 graph LR
     subgraph "Pages"
-        Home["Home.tsx<br/>(Search + Results)"]
-        Import["Import.tsx<br/>(Ingestion Wizard)"]
-        NotFound["NotFound.tsx"]
+        Home["Home.tsx<br/>(Agentic Layout Shell)"]
+        AgentDock["Agent.tsx<br/>(Right-hand Investigation Dock)"]
+        Import["Import.tsx<br/>(Single-Surface Ingestion)"]
+        Settings["SettingsLayout.tsx<br/>(Patterns, Storage, Watches, Agent, MCP)"]
     end
 
     subgraph "State (Zustand Stores)"
         ImportStore["useImportStore<br/>(multi-file, patterns, sessions)"]
         SearchStore["useSearchQueryParams<br/>(query, filters, pagination)"]
+        AgentStore["useAgentStore + agent-run<br/>(dock, sessions, live turns, grants)"]
+        FacetStore["useFacetStore + useSourcesStore<br/>(facets, source catalog)"]
         ColorStore["useColorRuleStore<br/>(row highlighting rules)"]
         SysInfo["useSystemInfoStore<br/>(server health, dates)"]
         LogResult["useLogResultStore<br/>(currently displayed logs)"]
     end
 
-    subgraph "Core Components"
-        LogViewer["LogViewer<br/>(virtualized table)"]
-        Sidebar["Sidebar<br/>(field facets + filters)"]
-        DistChart["LogDistributionChart<br/>(time histogram)"]
-        AIDialog["AIQueryDialog<br/>(NL to Bleve)"]
-        Header["Header<br/>(search bar + controls)"]
+    subgraph "Core Workspace Components"
+        Header["Header + LeftRail<br/>(topbar & grouped icon rail)"]
+        LogViewer["LogViewer + JsonTree<br/>(virtualized table + column-fit)"]
+        Sidebar["SidebarPanel<br/>(Filters, Fields, Sources, Coloring)"]
+        DistChart["LogDistributionChart<br/>(collapsible time histogram)"]
+        Bridge["AgentBridge<br/>(SSE UI command executor)"]
     end
 
-    subgraph "Import Components"
-        SourceSel["SourceSelection<br/>(Local file source)"]
-        FileSel["FileSelection<br/>(drag-drop, multi-file)"]
-        PatternSel["LogPatternSelection<br/>(auto-detect + manual)"]
-        CustomPat["CustomPatternSelector<br/>(Grok editor)"]
-        FileAnalyze["FileAnalyzingStep<br/>(preview + test)"]
-        ImportConfirm["ImportConfirmStep<br/>(batch upload)"]
-        SuccessSum["SuccessSummaryStep"]
-    end
-
-    Home --> LogViewer
+    Home --> Header
     Home --> Sidebar
     Home --> DistChart
-    Home --> AIDialog
-    Home --> Header
-    Import --> SourceSel --> FileSel
-    FileSel --> PatternSel --> CustomPat
-    PatternSel --> FileAnalyze --> ImportConfirm --> SuccessSum
+    Home --> LogViewer
+    Home --> AgentDock
+    Home --> Bridge
 
     Home --- SearchStore
     Home --- LogResult
+    Home --- FacetStore
     Home --- ColorStore
     Home --- SysInfo
+    AgentDock --- AgentStore
     Import --- ImportStore
 ```
 
@@ -297,45 +306,34 @@ grok.json
 
 ## 6. AI Assistance Architecture
 
-LogSonic integrates with external AI agents through the Model Context Protocol (MCP). The inline Ollama-based query translator that previously shipped in the UI has been removed in favor of a single, agent-driven integration point.
+LogSonic supports two complementary AI workflows that share the same backend storage, search engine, and UI command bridge (`/api/v1/ui/command` + `/api/v1/ui/ack`):
 
-### MCP Server (External Agent Integration)
-
-A standalone Node.js process using the `FastMCP` framework, communicating over `stdio`.
+1. **Built-in Agent Mode (`pkg/server/handlers/agent*.go`, `pkg/agentmcp`):** Loopback-only streaming investigation loop driven from the right-hand Agent dock (`Cmd/Ctrl+J`). Speaks Anthropic Messages (`/v1/messages`) and OpenAI Chat Completions (`/chat/completions`), adapts prompt/tool profiles to the model's context window, recovers malformed small-model tool calls, checks numerical grounding, gates risky imports and external MCP calls behind cryptographic per-call approvals (`POST /api/v1/agent/approve`), and places each turn's evidence into the log table. See [Agent mode](agent-mode.md) and [Agent security](agent-security.md).
+2. **Built-in MCP Server (`pkg/mcp`):** Compiled directly into the `logsonic` Go binary and served both over Streamable HTTP at `/mcp` and over stdio via `logsonic mcp`, exposing ingest, search/facet/distribution, source/workspace/storage management, and `ui_*` display tools to external clients (Claude Desktop, Cursor, Windsurf). See [mcp/README.md](../mcp/README.md).
 
 ```mermaid
 graph LR
-    subgraph "MCP Client"
-        Claude["Claude Desktop"]
-        Cursor["Cursor IDE"]
+    subgraph "Built-in & External AI"
+        Dock["Agent Dock (Browser / App)"]
+        ExtClient["External MCP Client<br/>(Claude Desktop / Cursor)"]
     end
 
-    subgraph "MCP Server (Node.js)"
-        FMCP["FastMCP Server<br/>v1.0.0"]
-        T1["Tool: query_logs"]
-        T2["Tool: log_info"]
-        T3["Tool: logsonic_url"]
+    subgraph "LogSonic Go Binary"
+        AgentLoop["Agent Loop<br/>(handlers/agent*.go)"]
+        MCP["Built-in MCP Server<br/>(pkg/mcp: /mcp + stdio)"]
+        UIBridge["UI Command Bridge<br/>(/ui/command + SSE /live/events)"]
+        Store["Storage + ScanRows<br/>(query, facets, log_patterns)"]
+        ExtMgr["External MCP Manager<br/>(pkg/agentmcp)"]
     end
 
-    subgraph "LogSonic API"
-        Logs["GET /api/v1/logs"]
-        Info["GET /api/v1/info"]
-    end
-
-    Claude -->|"stdio"| FMCP
-    Cursor -->|"stdio"| FMCP
-    FMCP --> T1 --> Logs
-    FMCP --> T2 --> Info
-    FMCP --> T3
+    Dock -->|"POST /api/v1/agent/chat (SSE)"| AgentLoop
+    ExtClient -->|"HTTP /mcp or stdio"| MCP
+    AgentLoop --> Store
+    AgentLoop --> UIBridge
+    AgentLoop --> ExtMgr
+    MCP --> Store
+    MCP --> UIBridge
 ```
-
-| MCP Tool | LogSonic API | Description |
-|---|---|---|
-| `query_logs` | `GET /api/v1/logs` | Full search with query, time range, pagination, source filter. Embeds Bleve syntax documentation in tool description. |
-| `log_info` | `GET /api/v1/info` | Returns available dates, sources, storage stats. Strips `system_info` for conciseness. |
-| `logsonic_url` | (generates URL) | Constructs a browser-openable URL with query params pre-filled |
-
-**Configuration**: `LOGSONIC_HOST` and `LOGSONIC_PORT` env vars (defaults: `localhost:8080`).
 
 ---
 
@@ -557,5 +555,5 @@ The production Go binary embeds the entire React build output via `embed.FS`. Th
 ### Synchronous Ingestion
 The current REST ingestion parses logs synchronously on the HTTP goroutine. This simplifies the architecture but couples HTTP request latency with CPU-bound Grok parsing, placing backpressure directly on the client.
 
-### Offline-First AI
-AI assistance is delivered exclusively through the MCP server, which is started by the user's MCP client (Claude Desktop, Cursor, etc.) rather than by LogSonic itself. The core binary has no external network dependencies; all data and queries stay local.
+### Local-First AI
+Import, indexing, and search run offline with zero outbound network requests (enforced by Content-Security-Policy and verified in CI by `e2e-network-audit.mjs`). External AI clients query local data over loopback via the built-in MCP server (`/mcp` or `logsonic mcp`), while the optional built-in Agent dock talks only to the user-configured model endpoint (including local Ollama or LM Studio servers on `localhost`) and any hand-configured `mcp.json` tools.

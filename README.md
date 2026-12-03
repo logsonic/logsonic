@@ -37,7 +37,7 @@ node demo/combined-demo.mjs
 
 ## Agent mode
 
-Press **Cmd/Ctrl+J** (or the **Agent** button) to open the agent dock beside the log view. Describe the problem in plain language ("checkout started failing around 11:30, find out why") and the agent investigates the indexed logs with LogSonic's own tools. It shows each step as it works, and **Show in table** on any step puts that step's query, sources and time range into the table next to the dock.
+Press **Cmd/Ctrl+J** (or click **Agent** in the top bar or left icon rail) to open the resizable agent dock beside the log workspace. In this Agentic Layout, the log table keeps at least `560px` on the left (narrowing the dock first and switching to an overlay only in small windows), while search hints and table columns adapt to the workspace's own width. Describe the problem in plain language ("checkout started failing around 11:30, find out why") and the agent investigates the indexed logs with LogSonic's own tools. Each step streams into the action trail with visual summaries, **Show in table** puts any search step's query, sources and time range into the table (marked **In table**), and inline code identifiers in the answer click through to filter the table inside the turn's evidence window.
 
 <img src="docs/agent-dock.jpg" alt="Agent dock beside the log table: the agent's answer on the right, and the saved view of JPY charges declined with psp_code invalid_amount on the left" width="1000" />
 
@@ -237,7 +237,9 @@ For Linux, Windows, Docker, source builds, storage locations, and the macOS app 
 
 - [Installation](docs/installation.md): Homebrew, app bundle, binaries, Docker, source builds, and storage paths.
 - [Configuration](docs/configuration.md): command flags, environment variables, CLI subcommands, and examples.
-- [Getting Started](docs/getting-started.md): importing logs, searching, and MCP setup links.
+- [Getting Started](docs/getting-started.md): the Agentic Layout, importing logs, searching, built-in agent, and MCP setup links.
+- [Agent Mode](docs/agent-mode.md): Agentic Layout geometry, streaming loop, tools, small-model recovery, grounding, and external MCP servers.
+- [Agent Security](docs/agent-security.md): threat model, approval contract, path/network guards, and reproduction harness.
 - [Local models](docs/local-models.md): run the agent on LFM3 or another model with Ollama on macOS, Linux or Windows.
 - [Live Streaming](docs/live-streaming.md): `logsonic tail`, stdin streaming, server-side file following, and demos.
 - [Timestamp Resolution](docs/timestamp-resolution.md): how LogSonic derives real timestamps and when to override.

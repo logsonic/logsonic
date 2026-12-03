@@ -1,56 +1,29 @@
-# LogSonic investigation UI refresh
+# LogSonic Agentic Layout
 
-The brief: improve the existing frontend using current agent-tool interaction
-patterns. The chat started above the logs; on 2026-10-28 it moved to a
-right-hand dock beside them. MCP UI controls are unchanged.
+LogSonic pairs manual log exploration with a built-in AI investigation dock in a single workspace. Chat started above the logs in early prototypes and moved to a right-hand dock beside the log table so evidence and reasoning remain visible together. External MCP UI controls share the same state bridge.
 
 ## Direction
 
-Claude Code's desktop redesign keeps chat, previews and review surfaces in the
-same workspace and offers levels of activity detail. Cursor keeps task progress
-and review in the agent panel. LogSonic applies those principles to log evidence:
-conversation beside the actual events, action details available on demand.
+Desktop coding agents keep conversation, progress trails, approvals, and live workspace previews side by side with progressive detail. LogSonic applies that pattern to log evidence: the table, distribution chart, and facet panels stay live on the left while the agent streams tool steps and grounded answers on the right.
 
 References inspected:
 - https://claude.com/blog/claude-code-desktop-redesign
 - https://cursor.com/docs/agent/overview
 
-The visual language uses cool neutral surfaces, graphite text, and the existing
-violet identity for selected actions. System sans type keeps native macOS
-rendering; timestamps and identifiers retain monospace. No remote font requests.
+The visual language uses neutral panel surfaces, graphite text, and violet accents for active selections. System sans type preserves native rendering while timestamps, queries, and identifiers stay monospaced, with zero remote font requests.
 
-## Changes
+## Layout and interaction
 
-- The agent is a right-hand dock (Cmd/Ctrl+J) beside the log view, replacing the
-  earlier Search / Agent switch. Import and Agent sit in the header.
-  Navigation groups primary modes, inspection tools, then
-  import/settings.
-- The Agent dock is resizable, streams its replies and keeps a history of
-  investigations. Its action trail links each step to the table. Safe
-  Markdown renders prose, code and tables without executing HTML.
-- Tool activity uses human labels, real result summaries and optional exact
-  input/output. Steps stream in as they start and finish; a spinner marks the running step.
-- Header utilities live in a workspace menu. Existing deletion confirmation
-  remains intact. Light and dark themes use the same hierarchy.
-- Log rows use restrained severity cues and compact badges rather than saturated
-  full-row backgrounds. Message prose uses sans type; structured data stays
-  monospaced. Column controls and chart headings use clearer labels.
+- **Shell zones:** Top bar (`44px`, clearing macOS traffic lights in `Logsonic.app`), left icon rail (`56px`), optional left inspection sidebar (`240px`–`640px`), central log workspace, and resizable right-hand Agent dock (`340px`–`760px`, default `420px`).
+- **Navigation hierarchy:** The left rail groups primary modes (**Logs**, **Agent**), inspection tools (**Filters**, **Fields**, **Sources**, **Row coloring**), and bottom actions (**Import**, **Settings**). Top-bar actions expose **+ Import**, **Agent `⌘J`**, theme switching, and **Workspace options** (including protected log deletion). Both Agent buttons display a pulsing dot while a turn runs and an amber dot when an approval is pending.
+- **Container-adaptive workspace:** Because both the left inspection sidebar and the right Agent dock share width with the log view, the workspace responds to its own container width (`@container workspace`) rather than viewport width:
+  - The dock yields width first so the log workspace keeps at least `560px`, switching to `.is-overlay` only when less than `340px` remains.
+  - Below `900px` workspace width (or `720px` window height), search syntax and field hints collapse into one horizontally scrolling row shown only on focus.
+  - Below `780px` workspace width, the search box takes a full line above the time range picker and Search button.
+  - Column fitting (`lib/column-fit`) shrinks the widest columns first so timestamps, levels, and IDs remain readable.
+- **Evidence-linked agent dock:** Steps stream in with wall-clock durations and compact visual summaries (peak-labelled mini histograms, ranked facet bars, before/after window deltas, rare templates, sample rows, and expandable raw JSON). Search steps offer **Show in table** and highlight **In table** when active; inline code tokens in answers that match observed evidence click through to filter the table inside the turn's evidence window. Risky calls (external MCP tools and unrequested imports) pause inline with an approval card (**Deny**, **Approve all for this investigation**, **Approve once**).
+- **Restrained table styling:** Log rows use compact severity badges and optional row-coloring rules rather than saturated full-row fills, and expanded rows render JSON fields as collapsible trees.
 
-## Validation
+## Verification
 
-Frontend tests, TypeScript and production build; live Claude/MCP command round
-trip, retained query/chat across mode switches, workspace-menu deletion guard
-(cancel only), keyboard focus, light/dark screenshots and narrow viewport review.
-No ingestion, proxy, storage, or analysis behavior is replaced by the redesign.
-
-Verified result: 35 frontend test files / 390 tests pass, TypeScript passes,
-production build passes. The real Claude/MCP browser demo applied the requested
-source/time/filter/column changes and showed six matching rows while preserving
-chat and search state. The workspace menu retained the protected deletion dialog;
-the check opened and cancelled it without deleting data. Reviewed light/dark
-screenshots and a 390px mobile layout with no toolbar/pagination overlap.
-
-Current screenshots are under `/tmp/logsonic-agent-demo-artifacts`:
-`agent-ui-controlled.png`, `redesign-dark.png`, and
-`redesign-mobile-responsive.png`. The live UI remains at
-http://127.0.0.1:5173/#/agent. Changes are uncommitted.
+Covered by 48 frontend test files (573 unit tests), TypeScript checks, production Vite builds, the embedded network/CSP audit (`frontend/e2e-network-audit.mjs`), the 14-check hostile-model and approval browser harness (`demo/agent-security-e2e.mjs`), and live MCP UI round-trips (`demo/agent-demo.mjs`, `demo/agent-ui-demo.mjs`).

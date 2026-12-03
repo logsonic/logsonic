@@ -43,9 +43,10 @@ LogSonic is agent-first: everything the UI does is a tool (a backend test fails 
 | `ui_set_column_widths` | Column widths in pixels. |
 | `ui_set_query` / `ui_set_time` / `ui_set_sources` | Search bar, time range, source selection. |
 | `ui_set_sort` / `ui_set_page` | Table order, page and page size. |
-| `ui_fields_panel` / `ui_sidebar` | Open or close the Fields panel, or any sidebar panel (filter, fields, sources, styling). |
-| `ui_navigate` | Switch page (logs, import, settings). |
-| `ui_open_workspace` | Load a saved workspace into the UI. |
+| `ui_fields_panel` / `ui_sidebar` | Open or close the Fields panel, or any left-rail sidebar panel (`filter`, `fields`, `sources`, `styling`). |
+| `ui_navigate` | Switch page (`/` log viewer, `/agent` log viewer with the right-hand agent dock open, `/import`, `/settings/patterns`, `/settings/storage`, `/settings/watches`, `/settings/mcp`, `/settings/about`). |
+| `ui_list_workspaces` / `ui_get_workspace` / `ui_open_workspace` / `ui_save_workspace` | List, inspect, load, or save viewer workspaces directly through the connected UI. |
+| `ui_set_viewer_options` | Set display timezone (IANA) or lock/unlock column widths. |
 | `ui_run_search` | Run the current search (after `run=false` changes). |
 | `ui_focus` | Raise the macOS app window. |
 | `logsonic_url` / `workspace_url` | Deep links for when no UI is open. |

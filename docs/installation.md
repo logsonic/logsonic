@@ -90,7 +90,7 @@ Removing the app does not delete indexed data. To purge it, run `brew uninstall 
 
 ### Prerequisites
 
-- Go 1.26.6 or later
+- Go 1.26.11 or later
 - Node.js 20 or later
 - npm
 

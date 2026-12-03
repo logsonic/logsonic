@@ -6,7 +6,7 @@ stays local. Design and data boundaries: [agent-mode.md](../docs/agent-mode.md).
 If `curl http://127.0.0.1:8789/health` fails, start the existing proxy:
 
 ```sh
-cd /Users/akashgoswami/src/claude-code-api
+cd <path-to-claude-code-api>
 npm run proxy
 ```
 
@@ -25,10 +25,12 @@ cd frontend
 PORT=5173 VITE_API_BASE_URL=http://127.0.0.1:8097 npm run dev -- --host 127.0.0.1
 ```
 
-Open http://127.0.0.1:5173/#/agent (or press Cmd/Ctrl+J on the log view). The
-agent dock opens on the right; search, chart and table stay on the left. Ask:
+Open http://127.0.0.1:5173/#/agent (or press Cmd/Ctrl+J on the log view, or
+click Agent in the top bar or left rail). The resizable agent dock opens on the
+right while search, chart and table keep at least 560px on the left (switching
+to an overlay only in narrow windows). Substitute your repository path and ask:
 
-> Import all logs from /Users/akashgoswami/src/logsonic/demo/agent-logs.
+> Import all logs from <path-to-logsonic>/demo/agent-logs.
 > Find anomalies and correlate the incident across services using trace IDs
 > and timestamps. Identify the likely cause with specific evidence.
 
@@ -92,7 +94,8 @@ External MCP servers for the agent go in `<storage>/mcp.json`
 
 Agent endpoints accept loopback clients only. Requests are bounded to ten
 minutes, 24 model rounds and 60 tool calls. With `"stream": true` the chat
-endpoint answers with server-sent events (`text`, `step_start`, `step`, `done`,
+endpoint answers with server-sent events (`context`, `round`, `thinking`,
+`text`, `step_start`, `step`, `notice`, `approval_required`, `usage`, `done`,
 `error`); without it, one JSON reply arrives at turn end. Investigations are
 saved in the browser's localStorage.
 LogSonic adds no general shell tool, redaction pipeline or continuous AWS

@@ -18,11 +18,11 @@ LogSonic is a Go backend + React frontend. **For development, always run the two
 
 ### Backend (port 8080)
 
-Requires Go 1.26.6+.
+Requires Go 1.26.11+.
 
 ```bash
 cd backend
-go run main.go -port 8080
+go run . -port 8080
 # or hot-reload with air: ./scripts/dev.sh
 ```
 

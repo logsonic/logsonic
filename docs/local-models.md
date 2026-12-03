@@ -137,13 +137,19 @@ Ollama also serves the Anthropic format. If you prefer it, choose
 
 ## 5. Try it
 
-Open the agent dock (**Agent** in the top bar) and ask, for example:
+Open the agent dock (**Cmd/Ctrl+J**, **Agent** in the top bar, or **Agent** in
+the left rail) and ask, for example:
 
 > Import ~/logs/app.log and summarize the errors.
 
-The model name shows next to the investigation title. An import of a path you
-named runs straight away. If the model picks a path or URL you did not write,
-LogSonic asks you first; see [Agent security](agent-security.md).
+The dock sits on the right while the log table stays visible on the left (at
+least `560px` wide before the dock switches to an overlay), so you can check a
+small model's claims straight against the rows: the step driving the view is
+marked **In table**, **Show in table** loads any other search step, and inline
+code identifiers in the answer click through to filter the table. The model
+name shows next to the investigation title. An import of a path you named runs
+straight away. If the model picks a path or URL you did not write, LogSonic
+asks you first; see [Agent security](agent-security.md).
 
 ## Ollama on another computer
 
