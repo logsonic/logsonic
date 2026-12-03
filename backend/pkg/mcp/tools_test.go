@@ -79,7 +79,8 @@ func TestAllToolsRegistered(t *testing.T) {
 		"list_grok_patterns", "test_grok_pattern", "save_grok_pattern", "delete_grok_pattern",
 		"list_workspaces", "open_workspace", "create_workspace", "update_workspace", "delete_workspace", "duplicate_workspace", "workspace_url",
 		"storage_info", "set_retention", "delete_storage_day", "clear_all_logs",
-		"ui_focus", "ui_get_state", "ui_navigate", "ui_show_view", "ui_set_query", "ui_set_time", "ui_set_sources",
+		"ui_focus", "ui_get_state", "ui_list_workspaces", "ui_get_workspace", "ui_save_workspace", "ui_set_viewer_options",
+		"ui_navigate", "ui_show_view", "ui_set_query", "ui_set_time", "ui_set_sources",
 		"ui_set_columns", "ui_set_column_widths", "ui_add_filter", "ui_remove_filter", "ui_clear_filters",
 		"ui_set_sort", "ui_set_page", "ui_fields_panel", "ui_sidebar", "ui_open_workspace", "ui_run_search",
 	}

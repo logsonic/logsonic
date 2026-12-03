@@ -86,7 +86,8 @@ var restRouteExempt = map[string]string{
 // uiCommandTools are the tools that drive the UI through POST /ui/command;
 // every one must exist alongside the route's representative ui_get_state.
 var uiCommandTools = []string{
-	"ui_get_state", "ui_navigate", "ui_show_view", "ui_set_query", "ui_set_time", "ui_set_sources",
+	"ui_get_state", "ui_list_workspaces", "ui_get_workspace", "ui_save_workspace", "ui_set_viewer_options",
+	"ui_navigate", "ui_show_view", "ui_set_query", "ui_set_time", "ui_set_sources",
 	"ui_set_columns", "ui_set_column_widths", "ui_add_filter", "ui_remove_filter", "ui_clear_filters",
 	"ui_set_sort", "ui_set_page", "ui_fields_panel", "ui_sidebar", "ui_open_workspace", "ui_run_search",
 }

@@ -325,6 +325,20 @@ describe('a finished turn', () => {
     expect(useAgentStore.getState().viewStepId).toBe('q1');
   });
 
+  it('closes the dock on Show in table when docked in overlay mode above 820px', async () => {
+    useAgentStore.setState({ panelOpen: true });
+    const overlay = document.createElement('aside');
+    overlay.className = 'ls-agent-dock is-overlay';
+    document.body.appendChild(overlay);
+    try {
+      await finish();
+      fireEvent.click(screen.getByRole('button', { name: 'Show in table' }));
+      await waitFor(() => expect(useAgentStore.getState().panelOpen).toBe(false));
+    } finally {
+      overlay.remove();
+    }
+  });
+
   it('offers follow-ups that send, and regenerate replaces the last answer', async () => {
     await finish();
     const chips = within(screen.getByLabelText('Suggested follow-ups')).getAllByRole('button');

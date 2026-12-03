@@ -162,8 +162,14 @@ func TestC4_DeleteRefusedWhileTailActive(t *testing.T) {
 	f, _ := os.OpenFile(path, os.O_APPEND|os.O_WRONLY, 0o644)
 	fmt.Fprintln(f, "2026-03-01T10:00:01Z INFO api two")
 	f.Close()
+	// Wait for the row to be catalogued, not just searchable: Store commits
+	// before Record runs, and HandleDeleteSource checks the catalog first.
 	deadline := time.Now().Add(5 * time.Second)
-	for totalFor(t, ts, "tail.log") == 0 && time.Now().Before(deadline) {
+	for time.Now().Before(deadline) {
+		var e types.SourceEntry
+		if do(t, ts, http.MethodGet, "/api/v1/sources/tail.log", nil, &e) == 200 && e.Rows > 0 {
+			break
+		}
 		time.Sleep(50 * time.Millisecond)
 	}
 	var errResp types.ErrorResponse

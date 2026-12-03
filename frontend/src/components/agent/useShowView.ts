@@ -27,7 +27,10 @@ export function useShowView() {
       if (outcome?.error) setError(outcome.error);
       else if (outcome?.empty) setNote('The table shows no rows for this view.');
       if (stepId) useAgentStore.getState().setViewStep(stepId);
-      if (window.matchMedia?.('(max-width: 820px)').matches) {
+      const isOverlay =
+        Boolean(document.querySelector('.ls-agent-dock.is-overlay')) ||
+        Boolean(window.matchMedia?.('(max-width: 820px)').matches);
+      if (isOverlay) {
         useAgentStore.getState().setPanelOpen(false);
       }
       return true;

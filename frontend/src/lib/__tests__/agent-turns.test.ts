@@ -58,11 +58,11 @@ describe('reduceTurn', () => {
     t = reduceTurn(t, { type: 'text', round: 1, delta: 'lo' });
     t = reduceTurn(t, { type: 'step_start', id: 's', tool: 'query_logs', input: {} });
     t = reduceTurn(t, { type: 'text', round: 2, delta: 'Done' });
-    expect(t.items.map((item) => (item.kind === 'text' ? item.text : item.step.tool))).toEqual([
-      'Hello',
-      'query_logs',
-      'Done',
-    ]);
+    expect(
+      t.items.map((item) =>
+        item.kind === 'text' ? item.text : item.kind === 'step' ? item.step.tool : item.kind
+      )
+    ).toEqual(['Hello', 'query_logs', 'Done']);
   });
 
   it('gives id-less steps unique ids and pairs results with the running step', () => {
