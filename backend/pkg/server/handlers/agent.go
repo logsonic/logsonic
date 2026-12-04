@@ -1604,9 +1604,14 @@ func doAgentProxyStream(req *http.Request, provider string, onText, onThinking f
 			if ev.Delta.StopReason != "" {
 				out.StopReason = ev.Delta.StopReason
 			}
-			if ev.Usage.CacheCreationInputTokens > 0 || ev.Usage.CacheReadInputTokens > 0 {
+			switch {
+			case ev.Usage.InputTokens > 0 && (ev.Usage.CacheCreationInputTokens > 0 || ev.Usage.CacheReadInputTokens > 0):
 				out.Usage.InputTokens = ev.Usage.totalInputTokens()
-			} else if ev.Usage.InputTokens > 0 {
+			case ev.Usage.CacheCreationInputTokens > 0 || ev.Usage.CacheReadInputTokens > 0:
+				// A delta that reports cache tokens but input_tokens 0 is not
+				// a replacement total. Adding it keeps the message_start prompt.
+				out.Usage.InputTokens += ev.Usage.CacheCreationInputTokens + ev.Usage.CacheReadInputTokens
+			case ev.Usage.InputTokens > 0:
 				out.Usage.InputTokens = ev.Usage.InputTokens + startCache
 			}
 			if ev.Usage.OutputTokens > 0 {

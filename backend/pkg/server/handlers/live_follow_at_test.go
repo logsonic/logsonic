@@ -2,6 +2,7 @@ package handlers
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"sync"
@@ -199,5 +200,69 @@ func TestStartFileAtDrainsPreRotationLinesAndUpdatesSize(t *testing.T) {
 	}
 	if gotSize != int64(len(postContent)) || gotOffset != int64(len(postContent)) {
 		t.Fatalf("expected updated FileInfo size & offset %d, got size=%d offset=%d", len(postContent), gotSize, gotOffset)
+	}
+}
+
+// The last line of a rotated file often has no trailing newline. It must be
+// stored with the old file, not dropped when the tail opens the new one.
+func TestRotationKeepsUnterminatedLine(t *testing.T) {
+	dir := activateL2GConfig(t)
+	st, err := storagepkg.NewStorage(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { st.Close() })
+	h := NewHandler(st, dir)
+	t.Cleanup(func() { _ = h.Catalog.Close() })
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+	h.StartLive(ctx)
+
+	path := filepath.Join(t.TempDir(), "partial.log")
+	if err := os.WriteFile(path, []byte("2026-03-01T10:00:00Z INFO api init0\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	opts := types.IngestSessionOptions{
+		Name: "T", Pattern: "%{TIMESTAMP_ISO8601:timestamp} %{WORD:level} %{WORD:service} %{GREEDYDATA:message}",
+		Source: "watch.d.partial.log", Meta: map[string]interface{}{"_src": "watch.d.partial.log"},
+	}
+	obs := &recordingObserver{}
+	id, err := h.Live.StartFileAt(path, opts, 0, 0, obs, "watch")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer h.Live.StopSource(id)
+	waitFor(t, "initial line stored", func() bool { return docCount(t, st) == 1 })
+
+	f, err := os.OpenFile(path, os.O_APPEND|os.O_WRONLY, 0o644)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.WriteString("2026-03-01T10:00:01Z INFO api partial"); err != nil {
+		t.Fatal(err)
+	}
+	_ = f.Close()
+	if err := os.Rename(path, path+".1"); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte("2026-03-01T10:00:02Z INFO api next\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, "unterminated line and the new file", func() bool {
+		_, _, rot, _ := obs.snapshot()
+		return docCount(t, st) == 3 && rot >= 1
+	})
+}
+
+func TestOpenExistingTailFileHonorsCancel(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	start := time.Now()
+	_, _, err := openExistingTailFile(ctx, filepath.Join(t.TempDir(), "missing.log"))
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("err = %v, want context.Canceled", err)
+	}
+	if time.Since(start) > 500*time.Millisecond {
+		t.Fatalf("cancel waited %s for reopen retries", time.Since(start))
 	}
 }

@@ -375,4 +375,30 @@ describe("syncWithUrlParams", () => {
       window.history.replaceState(null, "", prevHash || "#/");
     }
   });
+
+  it("does not move the window when the relative preset is unchanged", () => {
+    const since = Date.UTC(2026, 0, 1);
+    const to = Date.UTC(2026, 0, 2);
+    useSearchQueryParamsStore.setState({
+      isRelative: true,
+      relativeValue: "last-7-days",
+      UTCTimeSince: new Date(since),
+      UTCTimeSinceMs: since,
+      UTCTimeTo: new Date(to),
+      UTCTimeToMs: to,
+      searchNonce: 4,
+    });
+
+    const prevHash = window.location.hash;
+    window.history.replaceState(null, "", "#?isRelative=true&relative=last-7-days");
+    try {
+      useSearchQueryParamsStore.getState().syncWithUrlParams();
+      const next = useSearchQueryParamsStore.getState();
+      expect(next.UTCTimeSinceMs).toBe(since);
+      expect(next.UTCTimeToMs).toBe(to);
+      expect(next.searchNonce).toBe(4);
+    } finally {
+      window.history.replaceState(null, "", prevHash || "#/");
+    }
+  });
 });

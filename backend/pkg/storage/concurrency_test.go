@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -150,6 +151,36 @@ func TestStorageMultiDayParallelStoreAndSubSecondScan(t *testing.T) {
 	}
 	if res.Rows != total || len(seen) != total || res.Truncated {
 		t.Fatalf("ScanRows = %+v, distinct=%d; want %d exact rows", res, len(seen), total)
+	}
+}
+
+func TestStoragePartialMultiDayStoreReportsCommittedDays(t *testing.T) {
+	s, _ := setupTestStorage(t)
+	dayA := time.Date(2026, 10, 1, 12, 0, 0, 0, time.UTC)
+	dayB := time.Date(2026, 10, 2, 12, 0, 0, 0, time.UTC)
+	failDate := dayB.Format("2006-01-02")
+	commitDateHook = func(date string) error {
+		if date == failDate {
+			return errors.New("injected batch failure")
+		}
+		return nil
+	}
+	t.Cleanup(func() { commitDateHook = nil })
+
+	rows := makeLogs([]time.Time{dayA, dayB}, "partial.log")
+	ids, err := s.StoreWithIDs(rows, "partial.log")
+	if err == nil || !strings.Contains(err.Error(), "committed days") || !strings.Contains(err.Error(), dayA.Format("2006-01-02")) {
+		t.Fatalf("StoreWithIDs err = %v, want a partial-commit error naming %s", err, dayA.Format("2006-01-02"))
+	}
+	if ids == nil || len(ids) != 2 || ids[0] == "" || ids[1] != "" {
+		t.Fatalf("ids = %#v, want the first day kept and the failed day empty", ids)
+	}
+	got, _, searchErr := s.Search("", &dayA, &dayB, []string{"partial.log"})
+	if searchErr != nil {
+		t.Fatal(searchErr)
+	}
+	if len(got) != 1 {
+		t.Fatalf("indexed rows = %d, want only the committed day", len(got))
 	}
 }
 

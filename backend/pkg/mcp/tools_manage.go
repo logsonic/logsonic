@@ -12,9 +12,11 @@ import (
 )
 
 // simpleTool registers a tool whose handler is one REST call.
-func simpleTool(s *server.MCPServer, tool mcp.Tool, call func(mcp.CallToolRequest) (json.RawMessage, error)) {
-	s.AddTool(tool, func(_ context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
-		data, err := call(req)
+// The request context is passed through so a cancelled MCP call stops
+// the HTTP request instead of still hitting the API.
+func simpleTool(s *server.MCPServer, tool mcp.Tool, call func(context.Context, mcp.CallToolRequest) (json.RawMessage, error)) {
+	s.AddTool(tool, func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+		data, err := call(ctx, req)
 		if err != nil {
 			return resultErr(err), nil
 		}
@@ -34,7 +36,7 @@ func registerManageTools(s *server.MCPServer, c *client) {
 		mcp.WithString("start_date", mcp.Description("Inclusive start, RFC3339")),
 		mcp.WithString("end_date", mcp.Description("Inclusive end, RFC3339")),
 		mcp.WithReadOnlyHintAnnotation(true),
-	), func(req mcp.CallToolRequest) (json.RawMessage, error) {
+	), func(ctx context.Context, req mcp.CallToolRequest) (json.RawMessage, error) {
 		p := url.Values{}
 		p.Set("limit", "1")
 		p.Set("include_facets", "true")
@@ -58,7 +60,7 @@ func registerManageTools(s *server.MCPServer, c *client) {
 		if endDate != "" {
 			p.Set("end_date", endDate)
 		}
-		data, err := c.get("/logs", p)
+		data, err := c.getContext(ctx, "/logs", p)
 		if err != nil {
 			return nil, err
 		}
@@ -78,32 +80,32 @@ func registerManageTools(s *server.MCPServer, c *client) {
 	simpleTool(s, mcp.NewTool("list_sources",
 		mcp.WithDescription("List ingested sources with row counts, time span, origin (file path / tail / stdin), pattern and import history."),
 		mcp.WithReadOnlyHintAnnotation(true),
-	), func(_ mcp.CallToolRequest) (json.RawMessage, error) {
-		return c.get("/sources", nil)
+	), func(ctx context.Context, _ mcp.CallToolRequest) (json.RawMessage, error) {
+		return c.getContext(ctx, "/sources", nil)
 	})
 
 	simpleTool(s, mcp.NewTool("get_source",
 		mcp.WithDescription("Get one source's catalog entry."),
 		mcp.WithString("name", mcp.Required(), mcp.Description("Source name (stored _src)")),
 		mcp.WithReadOnlyHintAnnotation(true),
-	), func(req mcp.CallToolRequest) (json.RawMessage, error) {
+	), func(ctx context.Context, req mcp.CallToolRequest) (json.RawMessage, error) {
 		name, err := requiredString(req, "name")
 		if err != nil {
 			return nil, err
 		}
-		return c.get("/sources/"+url.PathEscape(name), nil)
+		return c.getContext(ctx, "/sources/"+url.PathEscape(name), nil)
 	})
 
 	simpleTool(s, mcp.NewTool("rename_source",
 		mcp.WithDescription("Set a source's display name (the stored _src stays; queries by either name keep working). Empty display_name clears it."),
 		mcp.WithString("name", mcp.Required(), mcp.Description("Source name (stored _src)")),
 		mcp.WithString("display_name", mcp.Description("New display name")),
-	), func(req mcp.CallToolRequest) (json.RawMessage, error) {
+	), func(ctx context.Context, req mcp.CallToolRequest) (json.RawMessage, error) {
 		name, err := requiredString(req, "name")
 		if err != nil {
 			return nil, err
 		}
-		return c.do("PATCH", "/sources/"+url.PathEscape(name), nil, map[string]string{
+		return c.doContext(ctx, "PATCH", "/sources/"+url.PathEscape(name), nil, map[string]string{
 			"display_name": strings.TrimSpace(req.GetString("display_name", "")),
 		})
 	})
@@ -113,7 +115,7 @@ func registerManageTools(s *server.MCPServer, c *client) {
 		mcp.WithString("name", mcp.Required(), mcp.Description("Source name (stored _src)")),
 		mcp.WithBoolean("confirm", mcp.Required(), mcp.Description("Must be true")),
 		mcp.WithDestructiveHintAnnotation(true),
-	), func(req mcp.CallToolRequest) (json.RawMessage, error) {
+	), func(ctx context.Context, req mcp.CallToolRequest) (json.RawMessage, error) {
 		name, err := requiredString(req, "name")
 		if err != nil {
 			return nil, err
@@ -121,25 +123,25 @@ func registerManageTools(s *server.MCPServer, c *client) {
 		if !req.GetBool("confirm", false) {
 			return nil, fmt.Errorf("delete_source removes all rows of %q permanently; call again with confirm=true if the user agreed", name)
 		}
-		return c.do("DELETE", "/sources/"+url.PathEscape(name), nil, nil)
+		return c.doContext(ctx, "DELETE", "/sources/"+url.PathEscape(name), nil, nil)
 	})
 
 	simpleTool(s, mcp.NewTool("reimport_source",
 		mcp.WithDescription("Delete a source's rows and import its origin file again with the recorded options (e.g. after fixing a pattern). Returns a job_id for ingest_status."),
 		mcp.WithString("name", mcp.Required(), mcp.Description("Source name (stored _src)")),
 		mcp.WithDestructiveHintAnnotation(true),
-	), func(req mcp.CallToolRequest) (json.RawMessage, error) {
+	), func(ctx context.Context, req mcp.CallToolRequest) (json.RawMessage, error) {
 		name, err := requiredString(req, "name")
 		if err != nil {
 			return nil, err
 		}
-		return c.do("POST", "/sources/"+url.PathEscape(name)+"/reimport", nil, nil)
+		return c.doContext(ctx, "POST", "/sources/"+url.PathEscape(name)+"/reimport", nil, nil)
 	})
 
 	simpleTool(s, mcp.NewTool("rebuild_sources",
 		mcp.WithDescription("Recompute every source's row counts, days and time bounds from the stored indices. Use when list_sources looks wrong (e.g. after a crash). Keeps origin, pattern and import history; idempotent."),
-	), func(_ mcp.CallToolRequest) (json.RawMessage, error) {
-		return c.post("/sources/rebuild", map[string]any{})
+	), func(ctx context.Context, _ mcp.CallToolRequest) (json.RawMessage, error) {
+		return c.postContext(ctx, "/sources/rebuild", map[string]any{})
 	})
 
 	// ================================================================= watches
@@ -147,8 +149,8 @@ func registerManageTools(s *server.MCPServer, c *client) {
 	simpleTool(s, mcp.NewTool("list_watches",
 		mcp.WithDescription("List folder watches and the files each one tracks."),
 		mcp.WithReadOnlyHintAnnotation(true),
-	), func(_ mcp.CallToolRequest) (json.RawMessage, error) {
-		return c.get("/watches", nil)
+	), func(ctx context.Context, _ mcp.CallToolRequest) (json.RawMessage, error) {
+		return c.getContext(ctx, "/watches", nil)
 	})
 
 	simpleTool(s, mcp.NewTool("create_watch",
@@ -157,12 +159,12 @@ func registerManageTools(s *server.MCPServer, c *client) {
 		mcp.WithString("glob", mcp.Description("Base-name glob, e.g. *.log (default: every file)")),
 		mcp.WithString("pattern", mcp.Description("Saved pattern name to parse with (default: auto-detect)")),
 		mcp.WithBoolean("recursive", mcp.Description("Include subfolders")),
-	), func(req mcp.CallToolRequest) (json.RawMessage, error) {
+	), func(ctx context.Context, req mcp.CallToolRequest) (json.RawMessage, error) {
 		dir, err := requiredString(req, "dir")
 		if err != nil {
 			return nil, err
 		}
-		return c.post("/watches", map[string]any{
+		return c.postContext(ctx, "/watches", map[string]any{
 			"dir":       dir,
 			"glob":      strings.TrimSpace(req.GetString("glob", "")),
 			"pattern":   strings.TrimSpace(req.GetString("pattern", "")),
@@ -179,7 +181,7 @@ func registerManageTools(s *server.MCPServer, c *client) {
 		simpleTool(s, mcp.NewTool(action.name,
 			mcp.WithDescription(action.desc),
 			mcp.WithString("id", mcp.Required(), mcp.Description("Watch id from list_watches")),
-		), func(req mcp.CallToolRequest) (json.RawMessage, error) {
+		), func(ctx context.Context, req mcp.CallToolRequest) (json.RawMessage, error) {
 			id, err := requiredString(req, "id")
 			if err != nil {
 				return nil, err
@@ -188,7 +190,7 @@ func registerManageTools(s *server.MCPServer, c *client) {
 			if action.verb == "POST" {
 				path += "/" + strings.TrimSuffix(action.name, "_watch")
 			}
-			return c.do(action.verb, path, nil, nil)
+			return c.doContext(ctx, action.verb, path, nil, nil)
 		})
 	}
 
@@ -202,7 +204,7 @@ func registerManageTools(s *server.MCPServer, c *client) {
 		mcp.WithNumber("priority", mcp.Description("Higher is tried first during auto-detection")),
 		mcp.WithObject("custom_patterns", mcp.Description("Named sub-patterns, e.g. {\"MYLEVEL\":\"(?:DEBUG|INFO)\"}")),
 		mcp.WithBoolean("update", mcp.Description("Replace an existing pattern with this name")),
-	), func(req mcp.CallToolRequest) (json.RawMessage, error) {
+	), func(ctx context.Context, req mcp.CallToolRequest) (json.RawMessage, error) {
 		name, err := requiredString(req, "name")
 		if err != nil {
 			return nil, err
@@ -228,19 +230,19 @@ func registerManageTools(s *server.MCPServer, c *client) {
 		if req.GetBool("update", false) {
 			method = "PUT"
 		}
-		return c.do(method, "/grok", nil, body)
+		return c.doContext(ctx, method, "/grok", nil, body)
 	})
 
 	simpleTool(s, mcp.NewTool("delete_grok_pattern",
 		mcp.WithDescription("Remove a saved Grok pattern from the library. Already-imported rows are unaffected."),
 		mcp.WithString("name", mcp.Required(), mcp.Description("Pattern name")),
 		mcp.WithDestructiveHintAnnotation(true),
-	), func(req mcp.CallToolRequest) (json.RawMessage, error) {
+	), func(ctx context.Context, req mcp.CallToolRequest) (json.RawMessage, error) {
 		name, err := requiredString(req, "name")
 		if err != nil {
 			return nil, err
 		}
-		return c.do("DELETE", "/grok", url.Values{"name": {name}}, nil)
+		return c.doContext(ctx, "DELETE", "/grok", url.Values{"name": {name}}, nil)
 	})
 
 	// ============================================================== workspaces
@@ -249,23 +251,23 @@ func registerManageTools(s *server.MCPServer, c *client) {
 		mcp.WithDescription("Delete a saved workspace."),
 		mcp.WithString("id", mcp.Required(), mcp.Description("Workspace id")),
 		mcp.WithDestructiveHintAnnotation(true),
-	), func(req mcp.CallToolRequest) (json.RawMessage, error) {
+	), func(ctx context.Context, req mcp.CallToolRequest) (json.RawMessage, error) {
 		id, err := requiredString(req, "id")
 		if err != nil {
 			return nil, err
 		}
-		return c.do("DELETE", "/workspaces/"+url.PathEscape(id), nil, nil)
+		return c.doContext(ctx, "DELETE", "/workspaces/"+url.PathEscape(id), nil, nil)
 	})
 
 	simpleTool(s, mcp.NewTool("duplicate_workspace",
 		mcp.WithDescription("Copy a saved workspace."),
 		mcp.WithString("id", mcp.Required(), mcp.Description("Workspace id")),
-	), func(req mcp.CallToolRequest) (json.RawMessage, error) {
+	), func(ctx context.Context, req mcp.CallToolRequest) (json.RawMessage, error) {
 		id, err := requiredString(req, "id")
 		if err != nil {
 			return nil, err
 		}
-		return c.do("POST", "/workspaces/"+url.PathEscape(id)+"/duplicate", nil, nil)
+		return c.doContext(ctx, "POST", "/workspaces/"+url.PathEscape(id)+"/duplicate", nil, nil)
 	})
 
 	simpleTool(s, mcp.NewTool("update_workspace",
@@ -280,12 +282,12 @@ func registerManageTools(s *server.MCPServer, c *client) {
 		mcp.WithString("relative_time", mcp.Description("Relative range, e.g. last-7-days")),
 		mcp.WithString("start_date", mcp.Description("Absolute start, RFC3339 (with end_date)")),
 		mcp.WithString("end_date", mcp.Description("Absolute end, RFC3339 (with start_date)")),
-	), func(req mcp.CallToolRequest) (json.RawMessage, error) {
+	), func(ctx context.Context, req mcp.CallToolRequest) (json.RawMessage, error) {
 		id, err := requiredString(req, "id")
 		if err != nil {
 			return nil, err
 		}
-		data, err := c.get("/workspaces/"+url.PathEscape(id), nil)
+		data, err := c.getContext(ctx, "/workspaces/"+url.PathEscape(id), nil)
 		if err != nil {
 			return nil, err
 		}
@@ -315,7 +317,7 @@ func registerManageTools(s *server.MCPServer, c *client) {
 		case strings.TrimSpace(req.GetString("relative_time", "")) != "":
 			ws["time"] = map[string]any{"mode": "relative", "relative": strings.TrimSpace(req.GetString("relative_time", ""))}
 		}
-		out, err := c.do("PUT", "/workspaces/"+url.PathEscape(id), nil, ws)
+		out, err := c.doContext(ctx, "PUT", "/workspaces/"+url.PathEscape(id), nil, ws)
 		if err != nil {
 			return nil, err
 		}
@@ -333,7 +335,7 @@ func registerManageTools(s *server.MCPServer, c *client) {
 		mcp.WithObject("custom_patterns", mcp.Description("Named sub-patterns the pattern uses")),
 		mcp.WithObject("resolution", mcp.Description("Resolution config, same shape as inference.resolution in a previous response")),
 		mcp.WithReadOnlyHintAnnotation(true),
-	), func(req mcp.CallToolRequest) (json.RawMessage, error) {
+	), func(ctx context.Context, req mcp.CallToolRequest) (json.RawMessage, error) {
 		logs, err := stringList(req, "logs")
 		if err != nil {
 			return nil, err
@@ -355,7 +357,7 @@ func registerManageTools(s *server.MCPServer, c *client) {
 		if res, ok := req.GetArguments()["resolution"].(map[string]any); ok {
 			body["resolution"] = res
 		}
-		return c.post("/timestamp/preview", body)
+		return c.postContext(ctx, "/timestamp/preview", body)
 	})
 
 	// ================================================================= storage
@@ -363,8 +365,8 @@ func registerManageTools(s *server.MCPServer, c *client) {
 	simpleTool(s, mcp.NewTool("storage_info",
 		mcp.WithDescription("Storage overview: index size, rows and bytes per day, and the retention setting."),
 		mcp.WithReadOnlyHintAnnotation(true),
-	), func(_ mcp.CallToolRequest) (json.RawMessage, error) {
-		return c.get("/storage", nil)
+	), func(ctx context.Context, _ mcp.CallToolRequest) (json.RawMessage, error) {
+		return c.getContext(ctx, "/storage", nil)
 	})
 
 	simpleTool(s, mcp.NewTool("set_retention",
@@ -372,14 +374,14 @@ func registerManageTools(s *server.MCPServer, c *client) {
 		mcp.WithNumber("retention_days", mcp.Description("Days to keep")),
 		mcp.WithBoolean("clear", mcp.Description("Remove the override")),
 		mcp.WithDestructiveHintAnnotation(true),
-	), func(req mcp.CallToolRequest) (json.RawMessage, error) {
+	), func(ctx context.Context, req mcp.CallToolRequest) (json.RawMessage, error) {
 		if req.GetBool("clear", false) {
-			return c.do("PUT", "/storage", nil, map[string]any{"retention_days": nil})
+			return c.doContext(ctx, "PUT", "/storage", nil, map[string]any{"retention_days": nil})
 		}
 		if _, ok := req.GetArguments()["retention_days"]; !ok {
 			return nil, fmt.Errorf("pass retention_days or clear=true")
 		}
-		return c.do("PUT", "/storage", nil, map[string]any{"retention_days": req.GetInt("retention_days", 0)})
+		return c.doContext(ctx, "PUT", "/storage", nil, map[string]any{"retention_days": req.GetInt("retention_days", 0)})
 	})
 
 	simpleTool(s, mcp.NewTool("delete_storage_day",
@@ -387,7 +389,7 @@ func registerManageTools(s *server.MCPServer, c *client) {
 		mcp.WithString("date", mcp.Required(), mcp.Description("Day, YYYY-MM-DD (from storage_info)")),
 		mcp.WithBoolean("confirm", mcp.Required(), mcp.Description("Must be true")),
 		mcp.WithDestructiveHintAnnotation(true),
-	), func(req mcp.CallToolRequest) (json.RawMessage, error) {
+	), func(ctx context.Context, req mcp.CallToolRequest) (json.RawMessage, error) {
 		date, err := requiredString(req, "date")
 		if err != nil {
 			return nil, err
@@ -395,7 +397,7 @@ func registerManageTools(s *server.MCPServer, c *client) {
 		if !req.GetBool("confirm", false) {
 			return nil, fmt.Errorf("delete_storage_day removes all rows of %s permanently; call again with confirm=true if the user agreed", date)
 		}
-		return c.do("DELETE", "/storage/days/"+url.PathEscape(date), nil, nil)
+		return c.doContext(ctx, "DELETE", "/storage/days/"+url.PathEscape(date), nil, nil)
 	})
 
 	simpleTool(s, mcp.NewTool("delete_logs",
@@ -403,7 +405,7 @@ func registerManageTools(s *server.MCPServer, c *client) {
 		mcp.WithArray("ids", mcp.Required(), mcp.WithStringItems(), mcp.Description("Row _id values")),
 		mcp.WithBoolean("confirm", mcp.Required(), mcp.Description("Must be true")),
 		mcp.WithDestructiveHintAnnotation(true),
-	), func(req mcp.CallToolRequest) (json.RawMessage, error) {
+	), func(ctx context.Context, req mcp.CallToolRequest) (json.RawMessage, error) {
 		ids, err := stringList(req, "ids")
 		if err != nil {
 			return nil, err
@@ -414,17 +416,17 @@ func registerManageTools(s *server.MCPServer, c *client) {
 		if !req.GetBool("confirm", false) {
 			return nil, fmt.Errorf("delete_logs removes %d rows permanently; call again with confirm=true if the user agreed", len(ids))
 		}
-		return c.do("DELETE", "/logs/ids", nil, map[string]any{"ids": ids})
+		return c.doContext(ctx, "DELETE", "/logs/ids", nil, map[string]any{"ids": ids})
 	})
 
 	simpleTool(s, mcp.NewTool("clear_all_logs",
 		mcp.WithDescription("Permanently delete ALL stored logs from every source. Requires confirm=true. Only on an explicit user request."),
 		mcp.WithBoolean("confirm", mcp.Required(), mcp.Description("Must be true")),
 		mcp.WithDestructiveHintAnnotation(true),
-	), func(req mcp.CallToolRequest) (json.RawMessage, error) {
+	), func(ctx context.Context, req mcp.CallToolRequest) (json.RawMessage, error) {
 		if !req.GetBool("confirm", false) {
 			return nil, fmt.Errorf("clear_all_logs deletes every stored log; call again with confirm=true only if the user explicitly asked")
 		}
-		return c.do("DELETE", "/logs", nil, nil)
+		return c.doContext(ctx, "DELETE", "/logs", nil, nil)
 	})
 }

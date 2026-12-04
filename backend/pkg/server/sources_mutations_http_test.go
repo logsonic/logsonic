@@ -520,7 +520,8 @@ func TestReimportWithCustomGrokOverrideAndLibraryEdit(t *testing.T) {
 		t.Fatalf("second reimport job: %+v", job)
 	}
 
-	// Saved library pattern edited via PUT /api/v1/grok is picked up on reimport.
+	// A library edit is not applied on a body-less reimport. refresh_library
+	// opts into replacing the stored pattern, which then deletes and re-parses.
 	libName := "LIB_REIMPORT_TEST"
 	if code := do(t, ts, http.MethodPost, "/api/v1/grok", types.GrokPatternRequest{
 		Name:    libName,
@@ -542,6 +543,17 @@ func TestReimportWithCustomGrokOverrideAndLibraryEdit(t *testing.T) {
 	}
 	if code := do(t, ts, http.MethodPost, "/api/v1/sources/custom.re.log/reimport", nil, &re); code != http.StatusAccepted {
 		t.Fatalf("reimport after PUT /grok: %d", code)
+	}
+	if job := pollIngestJob(t, ts, re.JobID, 5*time.Second); job.State != "done" {
+		t.Fatalf("kept-pattern job: %+v", job)
+	}
+	qParams.Set("query", "env_v2:prod")
+	do(t, ts, http.MethodGet, "/api/v1/logs?"+qParams.Encode(), nil, &out)
+	if out.TotalCount != 0 {
+		t.Fatalf("body-less reimport applied the library edit: %d rows", out.TotalCount)
+	}
+	if code := do(t, ts, http.MethodPost, "/api/v1/sources/custom.re.log/reimport", map[string]any{"refresh_library": true}, &re); code != http.StatusAccepted {
+		t.Fatalf("refresh_library reimport: %d", code)
 	}
 	if job := pollIngestJob(t, ts, re.JobID, 5*time.Second); job.State != "done" {
 		t.Fatalf("updated-grok job: %+v", job)

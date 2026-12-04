@@ -604,8 +604,9 @@ type listing struct {
 }
 
 // listCandidates returns the matching files (by base name) under dir, and
-// with recursive the subdirectories to watch too. Symlinks (both directories
-// and files) and credential locations (~/.ssh, .aws, .env, ...) are refused.
+// with recursive the subdirectories to watch too. Directory symlinks are
+// not followed. A file symlink is tailed when its target is a regular file
+// outside a credential location (~/.ssh, .aws, .env, ...).
 func listCandidates(dir, glob string, recursive bool) (listing, error) {
 	if isCredentialPath(dir) {
 		return listing{}, fmt.Errorf("refusing to watch credential directory %s", dir)
@@ -630,10 +631,24 @@ func listCandidates(dir, glob string, recursive bool) (listing, error) {
 		}
 		for _, e := range entries {
 			p := filepath.Join(d, e.Name())
-			if e.Type()&os.ModeSymlink != 0 {
+			if isCredentialPath(p) {
 				continue
 			}
-			if isCredentialPath(p) {
+			// Follow a file symlink (current.log -> active log). Never walk
+			// a directory symlink, and still refuse a target that is a secret.
+			if e.Type()&os.ModeSymlink != 0 {
+				target, statErr := os.Stat(p)
+				if statErr != nil || target.IsDir() {
+					continue
+				}
+				resolved, evalErr := filepath.EvalSymlinks(p)
+				if evalErr != nil || isCredentialPath(resolved) {
+					continue
+				}
+				if ok, _ := filepath.Match(glob, e.Name()); !ok {
+					continue
+				}
+				out.files = append(out.files, candidate{path: p, info: target})
 				continue
 			}
 			if e.IsDir() {

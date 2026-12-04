@@ -450,7 +450,14 @@ func TestWatchRefusesSymlinksAndCredentialPaths(t *testing.T) {
 	write(t, nestedOK, "line2\n")
 	write(t, filepath.Join(realLogs, ".env"), "SECRET=1\n")
 	write(t, filepath.Join(realLogs, ".env.production"), "SECRET=2\n")
+	write(t, filepath.Join(realLogs, ".envrc"), "export SECRET=3\n")
+	write(t, filepath.Join(realLogs, "id_rsa.bak"), "KEY\n")
 	write(t, filepath.Join(realLogs, ".netrc"), "machine x password y\n")
+	active := filepath.Join(realLogs, "active.log")
+	write(t, active, "line3\n")
+	if err := os.Symlink(active, filepath.Join(realLogs, "current.log")); err != nil {
+		t.Fatal(err)
+	}
 	nestedSSH := filepath.Join(realLogs, ".ssh")
 	_ = os.MkdirAll(nestedSSH, 0o755)
 	write(t, filepath.Join(nestedSSH, "id_ed25519.log"), "KEY\n")
@@ -467,9 +474,11 @@ func TestWatchRefusesSymlinksAndCredentialPaths(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Create valid watch: %v", err)
 	}
-	eventually(t, "app.log and sub/ok.log following", func() bool {
+	eventually(t, "app.log, sub/ok.log, active.log and current.log following", func() bool {
 		return fileStateOf(t, m, w.ID, filepath.Join(realLogs, "app.log")).State == "following" &&
-			fileStateOf(t, m, w.ID, nestedOK).State == "following"
+			fileStateOf(t, m, w.ID, nestedOK).State == "following" &&
+			fileStateOf(t, m, w.ID, active).State == "following" &&
+			fileStateOf(t, m, w.ID, filepath.Join(realLogs, "current.log")).State == "following"
 	})
 	time.Sleep(150 * time.Millisecond)
 
@@ -477,13 +486,14 @@ func TestWatchRefusesSymlinksAndCredentialPaths(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(got.Files) != 2 {
-		t.Fatalf("expected only the 2 safe files tracked, got %+v", got.Files)
+	if len(got.Files) != 4 {
+		t.Fatalf("expected the 3 safe files plus current.log, got %+v", got.Files)
 	}
 	imports, _, _ := deps.snapshot()
 	for _, imp := range imports {
 		if strings.Contains(imp, ".env") || strings.Contains(imp, ".ssh") || strings.Contains(imp, ".netrc") ||
-			strings.Contains(imp, "symlink-key") || strings.Contains(imp, "escape.log") {
+			strings.Contains(imp, "symlink-key") || strings.Contains(imp, "escape.log") ||
+			strings.Contains(imp, "id_rsa") {
 			t.Fatalf("unsafe path was imported: %s", imp)
 		}
 	}

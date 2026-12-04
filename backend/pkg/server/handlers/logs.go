@@ -156,44 +156,13 @@ func (h *Services) HandleReadAll(w http.ResponseWriter, r *http.Request) {
 
 	// Parse optional start_date and end_date
 	if startDateStr := query.Get("start_date"); startDateStr != "" {
-		var parsedStartDate time.Time
-		var err error
-
-		// Try parsing with dateparse which handles multiple formats
-		parsedStartDate, err = dateparse.ParseAny(startDateStr)
-
-		// If parsing fails, try parsing as Unix timestamp
-		if err != nil {
-			unixTimestamp, err := strconv.ParseInt(startDateStr, 10, 64)
-			if err == nil {
-				parsedStartDate = time.Unix(unixTimestamp, 0)
-			}
-		}
-
-		// If parsing succeeds, update startDate
-		if err == nil {
-			startDate = parsedStartDate
+		if parsed, ok := parseQueryTime(startDateStr); ok {
+			startDate = parsed
 		}
 	}
-
 	if endDateStr := query.Get("end_date"); endDateStr != "" {
-		var parsedEndDate time.Time
-		var err error
-
-		// Use same parsing approach as start_date for consistency
-		parsedEndDate, err = dateparse.ParseAny(endDateStr)
-
-		// If parsing fails, try parsing as Unix timestamp
-		if err != nil {
-			unixTimestamp, err := strconv.ParseInt(endDateStr, 10, 64)
-			if err == nil {
-				parsedEndDate = time.Unix(unixTimestamp, 0)
-			}
-		}
-
-		// If parsing succeeds, update endDate
-		if err == nil {
-			endDate = parsedEndDate
+		if parsed, ok := parseQueryTime(endDateStr); ok {
+			endDate = parsed
 		}
 	}
 
@@ -375,6 +344,28 @@ func (h *Services) HandleReadAll(w http.ResponseWriter, r *http.Request) {
 		LogDistribution:  logDistributionEntries,
 		Facets:           facets,
 	})
+}
+
+// parseQueryTime accepts the formats dateparse treats as a timestamp,
+// including 10-digit Unix seconds and 13-digit Unix milliseconds. Other
+// integer strings are rejected so a short number cannot silently become
+// a time near the epoch.
+func parseQueryTime(value string) (time.Time, bool) {
+	if parsed, err := dateparse.ParseAny(value); err == nil {
+		return parsed, true
+	}
+	unixTimestamp, err := strconv.ParseInt(value, 10, 64)
+	if err != nil {
+		return time.Time{}, false
+	}
+	switch len(value) {
+	case 10:
+		return time.Unix(unixTimestamp, 0).UTC(), true
+	case 13:
+		return time.UnixMilli(unixTimestamp).UTC(), true
+	default:
+		return time.Time{}, false
+	}
 }
 
 func parseRequestedFields(raw string) []string {

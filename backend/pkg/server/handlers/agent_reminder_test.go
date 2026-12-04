@@ -111,6 +111,28 @@ func TestAgentAnthropicThinkingFallbackAndCachedUsage(t *testing.T) {
 	}
 }
 
+// A message_delta that carries cache tokens and input_tokens 0 must not
+// replace the message_start prompt size with the cache count alone.
+func TestAgentStreamCacheDeltaKeepsStartInput(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		fmt.Fprint(w, "event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"usage\":{\"input_tokens\":22,\"output_tokens\":0}}}\n\n")
+		fmt.Fprint(w, "event: content_block_start\ndata: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"text\",\"text\":\"ok\"}}\n\n")
+		fmt.Fprint(w, "event: message_delta\ndata: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"},\"usage\":{\"input_tokens\":0,\"cache_read_input_tokens\":100,\"output_tokens\":4}}\n\n")
+		fmt.Fprint(w, "event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n")
+	}))
+	defer srv.Close()
+
+	cfg := agentConfig{Provider: agentProviderAnthropic, URL: srv.URL + "/v1/messages", Model: "m", Key: "k"}
+	reply, err := callAgentModel(t.Context(), cfg, agentRequestOptions{System: "s", MaxTokens: 32}, []agentMessage{{Role: "user", Content: "hi"}}, nil, true, func(string) {}, func(string) {}, discardAgentEvents{})
+	if err != nil {
+		t.Fatalf("stream call failed: %v", err)
+	}
+	if reply.Usage.InputTokens != 122 || reply.Usage.OutputTokens != 4 {
+		t.Fatalf("usage = %+v, want input 122 (22+100) output 4", reply.Usage)
+	}
+}
+
 // A negated source clause stays in the query: lifting it would search only
 // the source the model asked to exclude.
 func TestAgentNormalizeQueryKeepsNegatedSource(t *testing.T) {

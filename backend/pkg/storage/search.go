@@ -167,7 +167,7 @@ func (s *Storage) Search(queryStr string, startDate, endDate *time.Time, sources
 					return
 				}
 				if closedShard {
-					resultChan <- indexResult{}
+					resultChan <- indexResult{err: fmt.Errorf("index for date %s disappeared during search", date)}
 					return
 				}
 

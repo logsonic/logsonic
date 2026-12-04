@@ -145,7 +145,7 @@ func (s *Storage) SearchPage(ctx context.Context, options SearchOptions) (Search
 	for _, date := range selectedDates {
 		index, ok := s.indices[date]
 		if !ok {
-			continue
+			return result, fmt.Errorf("index for date %s disappeared during search", date)
 		}
 		indexes = append(indexes, index)
 		if !timestampIsIndexed(index) {

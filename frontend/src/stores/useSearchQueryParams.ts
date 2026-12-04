@@ -574,8 +574,10 @@ export const useSearchQueryParamsStore = create<SearchQueryParamsStoreState>()(
               }
             }
 
-            // Calculate actual date range based on the updated relative settings
-            if (urlParams.relative || urlParams.relativeValue !== undefined || !state.isRelative) {
+            // Recompute the window only when this sync is about to search.
+            // Rewriting "now" on an unchanged preset moved the picker while
+            // leaving the current results in place.
+            if (shouldTriggerSearch && (urlParams.relative || urlParams.relativeValue !== undefined || !state.isRelative)) {
               const current = get();
               const now = new Date();
               const startDate = current.relativeValue === 'custom'

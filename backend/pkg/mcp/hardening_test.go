@@ -73,6 +73,27 @@ func TestDistributionAndFacetsRejectInvalidDates(t *testing.T) {
 	}
 }
 
+func TestQueryLogsAcceptsUnixSecondsAndRejectsShortIntegers(t *testing.T) {
+	srv, calls := fakeLogSonic(t, func(r *http.Request, _ map[string]any) (int, any) {
+		return 200, map[string]any{"status": "success", "start": r.URL.Query().Get("start_date"), "logs": []any{}}
+	})
+	res, msg := callTool(t, srv.URL, "query_logs", map[string]any{"start_date": "12345"})
+	if !res.IsError {
+		t.Fatalf("short integer start_date accepted: %s", msg)
+	}
+	if len(calls()) != 0 {
+		t.Fatalf("short integer reached the API: %+v", calls())
+	}
+	res, msg = callTool(t, srv.URL, "query_logs", map[string]any{"start_date": "1700000000"})
+	if res.IsError {
+		t.Fatalf("10-digit unix start_date rejected: %s", msg)
+	}
+	got := calls()
+	if len(got) != 1 || !strings.Contains(got[0].query, "start_date=1700000000") {
+		t.Fatalf("unix seconds were not forwarded: %+v", got)
+	}
+}
+
 func TestTestGrokPatternAcceptsArrayAndValidatesCustomPatterns(t *testing.T) {
 	srv, calls := fakeLogSonic(t, func(_ *http.Request, _ map[string]any) (int, any) {
 		return 200, map[string]any{"status": "success"}
@@ -107,19 +128,20 @@ func TestToolsPropagateContextCancellation(t *testing.T) {
 		return 200, map[string]any{"status": "success"}
 	})
 	s := build(srv.URL)
-	tool := s.GetTool("query_logs")
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
-
-	var req mcp.CallToolRequest
-	req.Params.Name = "query_logs"
-	req.Params.Arguments = map[string]any{"query": "error"}
-	res, err := tool.Handler(ctx, req)
-	if err != nil {
-		t.Fatalf("handler returned error instead of tool error: %v", err)
-	}
-	if !res.IsError {
-		t.Fatal("expected tool error on cancelled context")
+	for _, name := range []string{"query_logs", "log_facets"} {
+		tool := s.GetTool(name)
+		var req mcp.CallToolRequest
+		req.Params.Name = name
+		req.Params.Arguments = map[string]any{"query": "error"}
+		res, err := tool.Handler(ctx, req)
+		if err != nil {
+			t.Fatalf("%s handler returned error instead of tool error: %v", name, err)
+		}
+		if !res.IsError {
+			t.Fatalf("%s: expected tool error on cancelled context", name)
+		}
 	}
 	if len(calls()) != 0 {
 		t.Fatalf("cancelled request reached server (%d calls)", len(calls()))

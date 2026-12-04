@@ -145,7 +145,10 @@ func optionalIntRange(req mcp.CallToolRequest, key string, minVal, maxVal int) (
 	return int(parsed), true, nil
 }
 
-// optionalDateArg validates an optional RFC3339 / dateparse / Unix-seconds time bound.
+// optionalDateArg validates an optional RFC3339 / dateparse time bound.
+// Integer strings are accepted only at the lengths dateparse treats as Unix
+// seconds (10) or milliseconds (13). A shorter number is rejected so it
+// cannot be forwarded and then ignored by GET /logs.
 func optionalDateArg(req mcp.CallToolRequest, key string) (string, error) {
 	raw, ok := req.GetArguments()[key]
 	if !ok || raw == nil {
@@ -159,14 +162,14 @@ func optionalDateArg(req mcp.CallToolRequest, key string) (string, error) {
 			return "", nil
 		}
 	case float64:
-		if math.IsNaN(v) || math.IsInf(v, 0) {
+		if math.IsNaN(v) || math.IsInf(v, 0) || v != math.Trunc(v) {
 			return "", fmt.Errorf("%s: invalid timestamp", key)
 		}
-		return strconv.FormatInt(int64(v), 10), nil
+		s = strconv.FormatInt(int64(v), 10)
 	case int64:
-		return strconv.FormatInt(v, 10), nil
+		s = strconv.FormatInt(v, 10)
 	case int:
-		return strconv.Itoa(v), nil
+		s = strconv.Itoa(v)
 	default:
 		return "", fmt.Errorf("%s must be an RFC3339 timestamp string", key)
 	}
@@ -174,9 +177,6 @@ func optionalDateArg(req mcp.CallToolRequest, key string) (string, error) {
 		return s, nil
 	}
 	if _, err := dateparse.ParseAny(s); err == nil {
-		return s, nil
-	}
-	if _, err := strconv.ParseInt(s, 10, 64); err == nil {
 		return s, nil
 	}
 	return "", fmt.Errorf("%s: invalid timestamp %q (expected RFC3339, e.g. 2025-01-15T10:00:00Z)", key, s)

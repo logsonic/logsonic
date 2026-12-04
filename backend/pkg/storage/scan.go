@@ -69,7 +69,7 @@ func (s *Storage) ScanRows(ctx context.Context, options SearchOptions, maxRows i
 	for _, date := range selectedDates {
 		index, ok := s.indices[date]
 		if !ok {
-			continue
+			return ScanResult{}, fmt.Errorf("index for date %s disappeared during search", date)
 		}
 		indexes = append(indexes, index)
 		if !timestampIsIndexed(index) {

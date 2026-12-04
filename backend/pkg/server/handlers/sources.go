@@ -315,6 +315,11 @@ type reimportOverrideRequest struct {
 	ForceStartDay   *string                 `json:"force_start_day,omitempty"`
 	TimestampConfig *timeresolve.Resolution `json:"timestamp_config,omitempty"`
 	Multiline       *types.MultilineConfig  `json:"multiline,omitempty"`
+	// RefreshLibrary replaces a stored library pattern with the current
+	// library body. Without it, re-import keeps the pattern that was saved
+	// on the source, so a library edit cannot change parsing and then delete
+	// the existing rows.
+	RefreshLibrary bool `json:"refresh_library,omitempty"`
 }
 
 func (h *Services) applyReimportOptions(base types.IngestSessionOptions, sourceName string, over *reimportOverrideRequest) types.IngestSessionOptions {
@@ -389,10 +394,11 @@ func (h *Services) applyReimportOptions(base types.IngestSessionOptions, sourceN
 		}
 	}
 
-	// When replaying a saved pattern with no inline override, refresh its Grok
-	// body from the library so edits made via PUT /api/v1/grok take effect on
-	// re-import.
-	if !overrodePattern && opts.Pattern != "auto" && opts.Name != "" {
+	// A stored pattern is replayed as saved. refresh_library opts into
+	// replacing that body with the current library pattern of the same name
+	// (PUT /api/v1/grok). A name-only override still resolves through
+	// resolveSavedPattern because it clears Pattern.
+	if over != nil && over.RefreshLibrary && !overrodePattern && opts.Pattern != "auto" && opts.Name != "" {
 		libName := strings.TrimPrefix(opts.Name, "library:")
 		for _, kp := range l2g.ListLibrary() {
 			if kp.Name == libName {
@@ -425,7 +431,7 @@ func (h *Services) applyReimportOptions(base types.IngestSessionOptions, sourceN
 }
 
 // @Summary Re-import a source from its origin path
-// @Description Requires an origin path that is still readable and the options recorded at its last path import (with optional Grok/session overrides in the JSON body). Validates the path and compiles the pattern first, then deletes the source's rows and starts a path-ingest job (same as POST /ingest/file) that stores them again under the same _src. The catalog entry is kept with zero rows — display name, aliases, origin, pattern and import history survive — and fills as the job runs. 409 while a tail or job is writing to the source; 400 when the path is gone or the source was never path-imported.
+// @Description Requires an origin path that is still readable and the options recorded at its last path import (with optional Grok/session overrides in the JSON body). The stored pattern is kept unless the body sets refresh_library=true or supplies a new pattern. Validates the path and compiles the pattern first, then deletes the source's rows and starts a path-ingest job (same as POST /ingest/file) that stores them again under the same _src. The catalog entry is kept with zero rows — display name, aliases, origin, pattern and import history survive — and fills as the job runs. 409 while a tail or job is writing to the source; 400 when the path is gone or the source was never path-imported.
 // @Tags sources
 // @Accept json
 // @Produce json

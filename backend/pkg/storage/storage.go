@@ -295,7 +295,16 @@ type datedLog struct {
 	log   map[string]interface{}
 }
 
+// commitDateHook, when set, can fail one day before its batch is written.
+// Storage tests use it to check a partial multi-day store.
+var commitDateHook func(date string) error
+
 func commitDateShardBatch(index bleve.Index, date string, dateLogs []datedLog, source string, docIDs []string) error {
+	if commitDateHook != nil {
+		if err := commitDateHook(date); err != nil {
+			return err
+		}
+	}
 	mapping := index.Mapping()
 	batch := index.NewBatch()
 	for _, entry := range dateLogs {
@@ -411,34 +420,47 @@ func (s *Storage) StoreWithIDs(logs []map[string]interface{}, source string) ([]
 	}
 	close(workCh)
 
+	// A failed day must not be reported as "nothing stored" while other days
+	// of the same call are already indexed. Days not yet started are skipped;
+	// a day already inside Batch still commits. The returned IDs name only
+	// the rows that landed.
+	workCtx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
 	var wg sync.WaitGroup
 	var errMu sync.Mutex
 	var firstErr error
+	var committed []string
 	for w := 0; w < workers; w++ {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
 			for date := range workCh {
-				errMu.Lock()
-				failed := firstErr != nil
-				errMu.Unlock()
-				if failed {
+				if workCtx.Err() != nil {
 					return
 				}
 				if err := commitDateShardBatch(s.indices[date], date, logsByDate[date], source, docIDs); err != nil {
+					for _, entry := range logsByDate[date] {
+						docIDs[entry.index] = ""
+					}
 					errMu.Lock()
 					if firstErr == nil {
 						firstErr = err
 					}
 					errMu.Unlock()
+					cancel()
 					return
 				}
+				errMu.Lock()
+				committed = append(committed, date)
+				errMu.Unlock()
 			}
 		}()
 	}
 	wg.Wait()
 	if firstErr != nil {
-		return nil, firstErr
+		sort.Strings(committed)
+		return docIDs, fmt.Errorf("committed days [%s] before failure: %w", strings.Join(committed, ", "), firstErr)
 	}
 	return docIDs, nil
 }

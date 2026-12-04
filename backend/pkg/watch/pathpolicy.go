@@ -56,5 +56,20 @@ func isCredentialPath(path string) bool {
 		}
 	}
 	base := parts[len(parts)-1]
-	return secretWatchFiles[base] || base == ".env" || strings.HasPrefix(base, ".env.")
+	return secretWatchFiles[base] || isSecretBasename(base)
+}
+
+// isSecretBasename matches credential filenames that are not a single exact
+// path component: .env, .envrc, .env.*, and OpenSSH private keys with a
+// backup or public suffix (id_rsa.bak, id_ed25519.pub).
+func isSecretBasename(base string) bool {
+	if base == ".env" || base == ".envrc" || strings.HasPrefix(base, ".env.") {
+		return true
+	}
+	for _, name := range []string{"id_rsa", "id_dsa", "id_ecdsa", "id_ed25519"} {
+		if base == name || strings.HasPrefix(base, name+".") {
+			return true
+		}
+	}
+	return false
 }

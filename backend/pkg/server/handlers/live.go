@@ -586,12 +586,29 @@ func (s *TailSource) followFile() {
 	ticker := time.NewTicker(liveFlushInterval)
 	defer ticker.Stop()
 
+	// flushRemainder stores the last line of a file that ended without a
+	// newline. Rotation used to discard that buffer after flushMultiline,
+	// which only emits an already-folded multiline record.
+	flushRemainder := func() error {
+		if len(pending) == 0 {
+			return nil
+		}
+		line := strings.TrimRight(string(pending), "\r")
+		pending = nil
+		return s.processLines([]string{line})
+	}
+	finishStopped := func() {
+		_ = flushRemainder()
+		s.flushMultiline()
+		s.finish("stopped", "source stopped")
+	}
+
 	readAvailable := func(curInfo os.FileInfo) error {
 		for {
 			// A stop during a long catch-up read must not wait for EOF:
 			// a watched file can be gigabytes, and Stop() only waits 5 s.
-			if s.ctx.Err() != nil {
-				return nil
+			if err := s.ctx.Err(); err != nil {
+				return err
 			}
 			n, readErr := file.Read(buf)
 			if n > 0 {
@@ -628,8 +645,7 @@ func (s *TailSource) followFile() {
 	for {
 		select {
 		case <-s.ctx.Done():
-			s.flushMultiline()
-			s.finish("stopped", "source stopped")
+			finishStopped()
 			return
 		case <-ticker.C:
 			if rotated, nextInfo := fileChanged(s.path, info, offset); rotated {
@@ -638,17 +654,28 @@ func (s *TailSource) followFile() {
 				// closing it so bursts right before logrotate are never dropped.
 				if info != nil && nextInfo != nil && !os.SameFile(info, nextInfo) {
 					if err := readAvailable(info); err != nil {
+						if errors.Is(err, context.Canceled) {
+							finishStopped()
+							return
+						}
 						s.finish("error", err.Error())
 						return
 					}
 				}
-				// The old file is gone; any content already read but not
-				// yet proven complete belongs to it, so flush it now
-				// rather than folding it into lines from the new file.
+				// The old file is gone. Emit its last unterminated line, then
+				// any open multiline record, before lines from the new file.
+				if err := flushRemainder(); err != nil {
+					s.finish("error", err.Error())
+					return
+				}
 				s.flushMultiline()
 				file.Close()
-				file, info, err = openExistingTailFile(s.path)
+				file, info, err = openExistingTailFile(s.ctx, s.path)
 				if err != nil {
+					if errors.Is(err, context.Canceled) {
+						s.finish("stopped", "source stopped")
+						return
+					}
 					s.finish("error", err.Error())
 					return
 				}
@@ -656,7 +683,7 @@ func (s *TailSource) followFile() {
 				if nextInfo != nil {
 					info = nextInfo
 				}
-				pending = pending[:0]
+				pending = nil
 				if s.observer != nil {
 					s.observer.Rotated(info)
 				}
@@ -665,6 +692,10 @@ func (s *TailSource) followFile() {
 			}
 
 			if err := readAvailable(info); err != nil {
+				if errors.Is(err, context.Canceled) {
+					finishStopped()
+					return
+				}
 				s.finish("error", err.Error())
 				return
 			}
@@ -845,13 +876,20 @@ func openTailFile(path string) (*os.File, os.FileInfo, error) {
 	return file, info, nil
 }
 
-func openExistingTailFile(path string) (*os.File, os.FileInfo, error) {
+func openExistingTailFile(ctx context.Context, path string) (*os.File, os.FileInfo, error) {
 	for i := 0; i < 20; i++ {
+		if err := ctx.Err(); err != nil {
+			return nil, nil, err
+		}
 		file, info, err := openTailFile(path)
 		if err == nil {
 			return file, info, nil
 		}
-		time.Sleep(100 * time.Millisecond)
+		select {
+		case <-ctx.Done():
+			return nil, nil, ctx.Err()
+		case <-time.After(100 * time.Millisecond):
+		}
 	}
 	return nil, nil, fmt.Errorf("failed to reopen rotated file %s", path)
 }
