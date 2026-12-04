@@ -12,7 +12,7 @@ LogSonic is a local-first log analytics and AI investigation workbench for macOS
 1. **Built-in Investigation Agent (`Cmd/Ctrl+J`):** A resizable right-hand dock beside the log table that sweeps day-shards for rare patterns, correlates events across sources, projects its evidence directly into the table, and runs against local models (Ollama, LM Studio) or cloud endpoints (Anthropic, OpenAI, LiteLLM).
 2. **Agent-first MCP Server (`/mcp` & `logsonic mcp`):** 63 tools covering ingestion, search, facets, workspaces, and live UI control (`ui_show_view`, `ui_add_filter`, `ui_set_columns`) so Claude Desktop, Cursor, Windsurf, or custom agents can query local logs and drive the open LogSonic window.
 
-No telemetry and no required cloud: import, indexing, search, and local-model investigations never leave your machine, enforced by Content-Security-Policy and verified in CI.
+No telemetry and no required cloud: import, indexing, search, and local-model investigations (`Ollama`, `LM Studio` on `localhost`) never leave your machine, enforced by Content-Security-Policy and verified in CI. **Zero Data Retention (ZDR) is guaranteed only with local models on your desktop — using external LLM APIs sends prompts and inspected log excerpts to that third-party provider and does not guarantee ZDR.**
 
 <img src="docs/agent-dock.jpg" alt="LogSonic Agentic Layout: log workspace with histogram and filtered table on the left, resizable AI investigation dock on the right" width="1000" />
 
@@ -161,11 +161,11 @@ Claude Desktop, Cursor, Windsurf, and custom MCP agents connect directly to LogS
 
 Every UI capability has a matching MCP tool (`ingest_file`, `tail_file`, `create_watch`, `query_logs`, `log_distribution`, `log_facets`, `ui_show_view`, `ui_add_filter`, `ui_set_columns`, `ui_sidebar`, `ui_save_workspace`, and more, enforced by a CI parity test against all REST routes). See [MCP Setup](mcp/README.md) and the [Agent Playbook](mcp/SKILLS.md).
 
-### What leaves your machine
+### What leaves your machine (ZDR & privacy)
 
 Agent mode is optional; import, search, watched folders, livetail, and the local MCP server make zero outbound network calls. When you use the built-in agent:
 
-- Prompts, tool outputs, and log excerpts read during a turn go only to the model endpoint you configured. With Ollama or LM Studio on `localhost`, nothing leaves your machine. With a cloud provider, do not run agent mode on logs you cannot send to that provider; there is no secret/PII redaction step.
+- **Local models guarantee ZDR; external LLM APIs do not.** With Ollama or LM Studio on `localhost`, zero bytes leave your machine and Zero Data Retention (ZDR) is guaranteed on-device. **Using external LLM APIs (Anthropic, OpenAI, OpenRouter, or remote gateways) does NOT guarantee ZDR:** prompts, tool outputs, and log excerpts read during a turn are transmitted to that external provider under their retention and logging policies, with no automatic secret or PII redaction step. Do not connect external LLM APIs when investigating logs that cannot leave your machine.
 - External MCP servers receive only the arguments passed to approved calls. Stdio child processes strip LogSonic's model credentials (`LOGSONIC_AGENT_*`, `ANTHROPIC_API_KEY`, `ANTHROPIC_AUTH_TOKEN`, `OPENAI_API_KEY`).
 - `mcp.json` can only be edited on disk; no HTTP route can register a command.
 - Local imports resolve symlinks and always block credential paths (`~/.ssh`, `~/.aws`, `~/.gnupg`, `~/.kube`, `.env`, shell histories). Remote HTTPS imports reject private/loopback/link-local ranges on every hop.
@@ -184,6 +184,21 @@ logsonic tail -f /var/log/app.log --source app
 `logsonic tail` publishes rows to the UI over SSE while indexing in the background, so pausing the browser feed never drops rows from search. See [Live Streaming](docs/live-streaming.md) or run `node demo/combined-demo.mjs`.
 
 ## Installation
+
+### Agentic setup (paste into Claude Code, Codex, Cursor, or Windsurf)
+
+Copy this prompt into your desktop AI coding agent to download, launch, and wire up LogSonic automatically:
+
+```text
+Download and set up LogSonic locally on my desktop:
+1. Install & launch for my OS:
+   - macOS: run `brew tap logsonic/logsonic && brew install logsonic`, then launch `open -a Logsonic` (or run `logsonic -open` to serve on http://localhost:8080).
+   - Linux / Windows: download the latest archive for my OS and CPU architecture from https://github.com/logsonic/logsonic/releases, extract the `logsonic` binary onto my PATH, and start `logsonic` in the background on http://localhost:8080.
+2. Connect MCP: add `"logsonic": { "url": "http://localhost:8080/mcp" }` to my MCP configuration and call `ping` and `log_info` to verify connectivity.
+3. Offline AI for guaranteed ZDR: check if Ollama (`http://localhost:11434`) or LM Studio (`http://localhost:1234`) is available locally and configure LogSonic (`LOGSONIC_AGENT_PROXY_URL=http://localhost:11434/v1/messages`) with a local tool-capable model such as `qwen3-coder` or `lfm3:1.7b` (`PARAMETER num_ctx 32768`). Do not configure external LLM APIs without asking me first, as external APIs transmit read log excerpts off-device and do not guarantee Zero Data Retention (ZDR).
+```
+
+### Manual install (macOS, Linux, Windows)
 
 Install on macOS with Homebrew:
 
@@ -262,9 +277,9 @@ Path-based imports (`logsonic open`, macOS Dock/Finder drops, watched folders, a
 
 Yes. Point **Settings > Agent** at a local Ollama (`http://localhost:11434/v1/chat/completions`) or LM Studio (`http://localhost:1234/v1/chat/completions`) model that supports tool calls. Prompts, tool calls, and log rows stay on your machine. See [Local Models](docs/local-models.md).
 
-**Is my data sent to any servers?**
+**Is my data sent to any servers, and is Zero Data Retention (ZDR) guaranteed?**
 
-Never during import, search, watched folders, livetail, or local MCP queries. When you use the optional built-in agent, prompts and the log excerpts it reads go only to the model endpoint you configured, and tool arguments go only to external MCP calls you explicitly approve. See [What leaves your machine](#what-leaves-your-machine).
+Never during import, search, watched folders, livetail, or local MCP queries. When you use the optional built-in agent, **ZDR is guaranteed only when running a local model on `localhost` (Ollama or LM Studio)** — using external LLM APIs sends prompts and read log excerpts to that third-party provider and does **not** guarantee ZDR. Tool arguments go only to external MCP calls you explicitly approve. See [What leaves your machine](#what-leaves-your-machine-zdr--privacy).
 
 ## Support
 

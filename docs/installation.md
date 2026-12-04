@@ -1,5 +1,20 @@
 # Installation
 
+## Agentic Setup (Claude Code, Codex, Cursor, Windsurf)
+
+Paste this prompt into your desktop coding agent to install LogSonic, connect its local MCP server, and keep built-in AI investigations on-device:
+
+```text
+Download and set up LogSonic locally on my desktop:
+1. Install & launch for my OS:
+   - macOS: run `brew tap logsonic/logsonic && brew install logsonic`, then launch `open -a Logsonic` (or run `logsonic -open` to serve on http://localhost:8080).
+   - Linux / Windows: download the latest archive for my OS and CPU architecture from https://github.com/logsonic/logsonic/releases, extract the `logsonic` binary onto my PATH, and start `logsonic` in the background on http://localhost:8080.
+2. Connect MCP: add `"logsonic": { "url": "http://localhost:8080/mcp" }` to my MCP configuration and call `ping` and `log_info` to verify connectivity.
+3. Offline AI for guaranteed ZDR: check if Ollama (`http://localhost:11434`) or LM Studio (`http://localhost:1234`) is available locally and configure LogSonic (`LOGSONIC_AGENT_PROXY_URL=http://localhost:11434/v1/messages`) with a local tool-capable model such as `qwen3-coder` or `lfm3:1.7b` (`PARAMETER num_ctx 32768`). Do not configure external LLM APIs without asking me first, as external APIs transmit read log excerpts off-device and do not guarantee Zero Data Retention (ZDR).
+```
+
+> **Note on Zero Data Retention (ZDR):** Import, search, watched folders, livetail, and local MCP queries never make outbound network calls. For the built-in investigation agent, ZDR is guaranteed **only** when running a local model on `localhost` (Ollama or LM Studio) — using external LLM APIs sends prompts and read log excerpts to that external provider and does **not** guarantee ZDR.
+
 ## Homebrew (macOS)
 
 The easiest way to install LogSonic on macOS. It installs the signed + notarized **Logsonic.app** into `/Applications` and symlinks the `logsonic` CLI into your Homebrew prefix:
