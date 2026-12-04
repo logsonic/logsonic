@@ -103,7 +103,10 @@ const askAgent = async (page, text) => {
   const saved = await page.evaluate(() => JSON.parse(localStorage.getItem('logsonic-agent') || '{}'));
   const session = saved.state.sessions.find(s => s.id === saved.state.activeId);
   const last = session.turns[session.turns.length - 1];
-  const steps = last.items.filter(item => item.kind === 'step').map(item => item.step);
+  const steps = last.items.filter(item => item.kind === 'step').map(item => ({
+    ...item.step,
+    is_error: Boolean(item.step.is_error || item.step.status === 'error'),
+  }));
   return { answer: last.answer || '', error: last.error, steps };
 };
 

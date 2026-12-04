@@ -17,6 +17,7 @@ if (!bin) { console.error('usage: node small-model-scenarios.mjs <backend-binary
 const reps = Number(repsArg || 3);
 const out = path.join(S, 'runs', label + '-' + (process.env.SET || 'easy'));
 await mkdir(out, { recursive: true });
+const PORT = process.env.PORT || '8097';
 const FRONT = process.env.FRONTEND || 'http://127.0.0.1:5173';
 const logs = path.join(root, 'demo/agent-logs');
 
@@ -89,7 +90,7 @@ const big = [
 const scenarios = { easy, hard, big }[process.env.SET || 'easy'];
 const wait = ms => new Promise(r => setTimeout(r, ms));
 async function startBackend(rep) {
-  const child = spawn(bin, ['-host', '127.0.0.1', '-port', '8097', '-auto-port=false', '-storage', path.join(out, `store-${rep}`)], {
+  const child = spawn(bin, ['-host', '127.0.0.1', '-port', String(PORT), '-auto-port=false', '-storage', path.join(out, `store-${rep}`)], {
     // Defaults are a local Ollama; set LOGSONIC_AGENT_PROVIDER, LOGSONIC_AGENT_PROXY_URL,
     // LOGSONIC_AGENT_MODEL (and LOGSONIC_AGENT_PROXY_KEY) to run the same scenarios on another endpoint.
     env: {
@@ -101,7 +102,7 @@ async function startBackend(rep) {
     stdio: 'ignore',
   });
   for (let i = 0; i < 60; i++) {
-    try { const r = await fetch('http://127.0.0.1:8097/api/v1/agent/status'); if (r.ok) return child; } catch {}
+    try { const r = await fetch(`http://127.0.0.1:${PORT}/api/v1/agent/status`); if (r.ok) return child; } catch {}
     await wait(250);
   }
   throw new Error('backend did not start');
@@ -129,7 +130,10 @@ const askAgent = async (page, text, shot) => {
   const saved = await page.evaluate(() => JSON.parse(localStorage.getItem('logsonic-agent') || '{}'));
   const session = saved.state?.sessions?.find(s => s.id === saved.state.activeId);
   const last = session?.turns?.[session.turns.length - 1] || {};
-  const steps = (last.items || []).filter(i => i.kind === 'step').map(i => i.step);
+  const steps = (last.items || []).filter(i => i.kind === 'step').map(i => ({
+    ...i.step,
+    is_error: Boolean(i.step.is_error || i.step.status === 'error'),
+  }));
   const search = await page.locator('input[aria-label="Search logs"]').inputValue().catch(() => '');
   const body = await page.locator('body').innerText().catch(() => '');
   return { answer: last.answer || '', error: last.error, steps, ms, approvals, timeout: ms > 240000, ui: { search, body } };

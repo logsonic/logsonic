@@ -142,8 +142,14 @@ type proxyBlock struct {
 }
 
 type agentUsage struct {
-	InputTokens  int `json:"input_tokens"`
-	OutputTokens int `json:"output_tokens"`
+	InputTokens              int `json:"input_tokens"`
+	CacheCreationInputTokens int `json:"cache_creation_input_tokens,omitempty"`
+	CacheReadInputTokens     int `json:"cache_read_input_tokens,omitempty"`
+	OutputTokens             int `json:"output_tokens"`
+}
+
+func (u agentUsage) totalInputTokens() int {
+	return u.InputTokens + u.CacheCreationInputTokens + u.CacheReadInputTokens
 }
 
 type proxyReply struct {
@@ -1333,6 +1339,10 @@ func anthropicProxyRequest(ctx context.Context, cfg agentConfig, system string, 
 	return anthropicRequestWith(ctx, cfg, agentRequestOptions{System: system, MaxTokens: maxTokens}, messages, tools, stream)
 }
 
+// agentThinkingParamRejected remembers, per endpoint, an Anthropic-format
+// server that answered 400 to the thinking field, so later requests omit it.
+var agentThinkingParamRejected sync.Map
+
 func anthropicRequestWith(ctx context.Context, cfg agentConfig, opts agentRequestOptions, messages []agentMessage, tools []map[string]any, stream bool) (*http.Request, error) {
 	payload := map[string]any{"model": cfg.Model, "max_tokens": opts.MaxTokens, "system": opts.System, "messages": messages}
 	if len(tools) > 0 {
@@ -1343,6 +1353,11 @@ func anthropicRequestWith(ctx context.Context, cfg agentConfig, opts agentReques
 	}
 	if stream {
 		payload["stream"] = true
+	}
+	if agentReasoningOff(cfg) {
+		if _, rejected := agentThinkingParamRejected.Load(cfg.URL); !rejected {
+			payload["thinking"] = map[string]any{"type": "disabled"}
+		}
 	}
 	data, err := json.Marshal(payload)
 	if err != nil {
@@ -1403,6 +1418,13 @@ func callAgentModel(ctx context.Context, cfg agentConfig, opts agentRequestOptio
 				continue
 			}
 		}
+		if agentReasoningOff(cfg) && cfg.Provider == agentProviderAnthropic && errors.As(err, &httpErr) &&
+			httpErr.Status == http.StatusBadRequest && strings.Contains(httpErr.Body, "thinking") {
+			if _, known := agentThinkingParamRejected.Load(cfg.URL); !known {
+				agentThinkingParamRejected.Store(cfg.URL, true)
+				continue
+			}
+		}
 		wait, ok := agentRetryDelay(err, attempt)
 		if !ok {
 			return reply, err
@@ -1455,6 +1477,8 @@ func doAgentProxy(req *http.Request, provider string, timeout time.Duration) (pr
 	if err := json.Unmarshal(data, &out); err != nil {
 		return out, fmt.Errorf("invalid proxy response: %w", err)
 	}
+	out.Usage.InputTokens = out.Usage.totalInputTokens()
+	out.Usage.CacheCreationInputTokens, out.Usage.CacheReadInputTokens = 0, 0
 	return out, nil
 }
 
@@ -1491,6 +1515,7 @@ func doAgentProxyStream(req *http.Request, provider string, onText, onThinking f
 	blocks := map[int]*streamBlock{}
 	order := []int{}
 	total := 0
+	startCache := 0
 	scanner := bufio.NewScanner(resp.Body)
 	scanner.Buffer(make([]byte, 64*1024), 2*1024*1024)
 	stopped := false
@@ -1531,7 +1556,11 @@ func doAgentProxyStream(req *http.Request, provider string, onText, onThinking f
 		}
 		switch ev.Type {
 		case "message_start":
-			out.Usage = ev.Message.Usage
+			startCache = ev.Message.Usage.CacheCreationInputTokens + ev.Message.Usage.CacheReadInputTokens
+			out.Usage = agentUsage{
+				InputTokens:  ev.Message.Usage.totalInputTokens(),
+				OutputTokens: ev.Message.Usage.OutputTokens,
+			}
 		case "content_block_start":
 			block := &streamBlock{fields: map[string]any{}}
 			if err := json.Unmarshal(ev.ContentBlock, &block.fields); err != nil {
@@ -1575,8 +1604,10 @@ func doAgentProxyStream(req *http.Request, provider string, onText, onThinking f
 			if ev.Delta.StopReason != "" {
 				out.StopReason = ev.Delta.StopReason
 			}
-			if ev.Usage.InputTokens > 0 {
-				out.Usage.InputTokens = ev.Usage.InputTokens
+			if ev.Usage.CacheCreationInputTokens > 0 || ev.Usage.CacheReadInputTokens > 0 {
+				out.Usage.InputTokens = ev.Usage.totalInputTokens()
+			} else if ev.Usage.InputTokens > 0 {
+				out.Usage.InputTokens = ev.Usage.InputTokens + startCache
 			}
 			if ev.Usage.OutputTokens > 0 {
 				out.Usage.OutputTokens = ev.Usage.OutputTokens

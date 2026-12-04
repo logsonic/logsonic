@@ -213,14 +213,15 @@ func validateAgentLocalPath(raw string) (string, error) {
 	if err != nil {
 		return "", err
 	}
+	if agentSecretPath(filepath.Clean(path)) {
+		return "", errors.New("refusing to import a credential file or folder")
+	}
 	resolved, err := filepath.EvalSymlinks(path)
 	if err != nil {
 		return "", agentPathError(path, err)
 	}
-	for _, candidate := range []string{filepath.Clean(path), resolved} {
-		if agentSecretPath(candidate) {
-			return "", errors.New("refusing to import a credential file or folder")
-		}
+	if agentSecretPath(resolved) {
+		return "", errors.New("refusing to import a credential file or folder")
 	}
 	if root := strings.TrimSpace(os.Getenv("LOGSONIC_AGENT_INGEST_ROOT")); root != "" {
 		cleanRoot := filepath.Clean(root)

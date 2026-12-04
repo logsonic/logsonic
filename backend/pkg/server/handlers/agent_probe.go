@@ -136,6 +136,15 @@ func (h *Services) HandleAgentTest(w http.ResponseWriter, r *http.Request) {
 	}
 	start := time.Now()
 	reply, err := doAgentProxy(httpReq, cfg.Provider, agentTestTimeout)
+	var httpErr *agentHTTPError
+	if err != nil && agentReasoningOff(cfg) && cfg.Provider == agentProviderAnthropic && errors.As(err, &httpErr) &&
+		httpErr.Status == http.StatusBadRequest && strings.Contains(httpErr.Body, "thinking") {
+		agentThinkingParamRejected.Store(cfg.URL, true)
+		if retryReq, reqErr := anthropicProxyRequest(ctx, cfg, "You check a connection. Answer briefly.", 256, messages, tools, false); reqErr == nil {
+			start = time.Now()
+			reply, err = doAgentProxy(retryReq, cfg.Provider, agentTestTimeout)
+		}
+	}
 	elapsed := time.Since(start)
 	if err != nil {
 		if ctx.Err() != nil {

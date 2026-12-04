@@ -159,9 +159,14 @@ func TestAgentLocalPathRefusesCredentialsButAllowsDotLogFolders(t *testing.T) {
 		writeAgentTestFile(t, filepath.Join(dir, ".config", "gcloud", "credentials.db"), "x"),
 		writeAgentTestFile(t, filepath.Join(dir, ".docker", "config.json"), "{}"),
 		writeAgentTestFile(t, filepath.Join(dir, ".netrc"), "machine x\n"),
+		// Non-existent credential paths must still return the credential refusal
+		// rather than leaking whether the file exists on disk.
+		filepath.Join(dir, ".ssh", "nonexistent_id_rsa"),
+		filepath.Join(dir, ".aws", "nonexistent_credentials"),
+		filepath.Join(dir, "missing", ".env"),
 	} {
-		if _, err := validateAgentLocalPath(bad); err == nil {
-			t.Errorf("accepted %s", bad)
+		if _, err := validateAgentLocalPath(bad); err == nil || !strings.Contains(err.Error(), "credential") {
+			t.Errorf("accepted or leaked existence for %s: %v", bad, err)
 		}
 	}
 	for _, good := range []string{

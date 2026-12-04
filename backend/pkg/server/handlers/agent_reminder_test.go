@@ -1,7 +1,10 @@
 package handlers
 
 import (
+	"fmt"
 	"io"
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 )
@@ -42,9 +45,69 @@ func TestAgentReasoningSetting(t *testing.T) {
 		if got := strings.Contains(string(body), `"reasoning_effort":"none"`); got != tc.want {
 			t.Errorf("reasoning %q: body %s", tc.reasoning, body)
 		}
+		anthCfg := agentConfig{Provider: agentProviderAnthropic, URL: "http://localhost:11434/v1/messages", Model: "m", Reasoning: tc.reasoning}
+		anthReq, err := anthropicRequestWith(t.Context(), anthCfg, agentRequestOptions{System: "s", MaxTokens: 10}, []agentMessage{{Role: "user", Content: "hi"}}, nil, false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		anthBody, _ := io.ReadAll(anthReq.Body)
+		if got := strings.Contains(string(anthBody), `"thinking":{"type":"disabled"}`); got != tc.want {
+			t.Errorf("anthropic reasoning %q: body %s", tc.reasoning, anthBody)
+		}
 	}
 	if !validAgentReasoning("off") || !validAgentReasoning("default") || validAgentReasoning("high") {
 		t.Error("validAgentReasoning")
+	}
+}
+
+// Anthropic-format endpoints that reject the thinking parameter with HTTP 400
+// are retried without it and remembered; endpoints that report cached prompt
+// tokens (Ollama /v1/messages and Anthropic prompt caching) include them in
+// InputTokens so context budgeting does not undercount the window.
+func TestAgentAnthropicThinkingFallbackAndCachedUsage(t *testing.T) {
+	calls := 0
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls++
+		body, _ := io.ReadAll(r.Body)
+		if strings.Contains(string(body), `"thinking"`) {
+			w.WriteHeader(http.StatusBadRequest)
+			w.Write([]byte(`{"error":{"message":"Extra inputs are not permitted: thinking"}}`))
+			return
+		}
+		if strings.Contains(string(body), `"stream":true`) {
+			w.Header().Set("Content-Type", "text/event-stream")
+			fmt.Fprint(w, "event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"usage\":{\"input_tokens\":22,\"output_tokens\":0}}}\n\n")
+			fmt.Fprint(w, "event: content_block_start\ndata: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"text\",\"text\":\"ok\"}}\n\n")
+			fmt.Fprint(w, "event: message_delta\ndata: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"},\"usage\":{\"input_tokens\":3,\"cache_read_input_tokens\":6760,\"output_tokens\":4}}\n\n")
+			fmt.Fprint(w, "event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n")
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		w.Write([]byte(`{"content":[{"type":"text","text":"ok"}],"stop_reason":"end_turn","usage":{"input_tokens":2,"cache_creation_input_tokens":10,"cache_read_input_tokens":6750,"output_tokens":5}}`))
+	}))
+	defer srv.Close()
+
+	cfg := agentConfig{Provider: agentProviderAnthropic, URL: srv.URL + "/v1/messages", Model: "m", Key: "k", Reasoning: agentReasoningOffValue}
+	reply, err := callAgentModel(t.Context(), cfg, agentRequestOptions{System: "s", MaxTokens: 32}, []agentMessage{{Role: "user", Content: "hi"}}, nil, true, func(string) {}, func(string) {}, discardAgentEvents{})
+	if err != nil {
+		t.Fatalf("stream call failed: %v", err)
+	}
+	if calls != 2 {
+		t.Fatalf("expected 1 fallback retry (2 calls), got %d", calls)
+	}
+	if reply.Usage.InputTokens != 6763 || reply.Usage.OutputTokens != 4 {
+		t.Fatalf("unexpected stream usage: %+v", reply.Usage)
+	}
+	// Subsequent non-stream call omits thinking immediately (only 1 more call) and sums cache tokens.
+	reply2, err := callAgentModel(t.Context(), cfg, agentRequestOptions{System: "s", MaxTokens: 32}, []agentMessage{{Role: "user", Content: "hi"}}, nil, false, func(string) {}, func(string) {}, discardAgentEvents{})
+	if err != nil {
+		t.Fatalf("non-stream call failed: %v", err)
+	}
+	if calls != 3 {
+		t.Fatalf("expected remembered thinking rejection (3 total calls), got %d", calls)
+	}
+	if reply2.Usage.InputTokens != 6762 || reply2.Usage.OutputTokens != 5 {
+		t.Fatalf("unexpected non-stream usage: %+v", reply2.Usage)
 	}
 }
 

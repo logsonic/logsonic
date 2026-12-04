@@ -81,12 +81,14 @@ let browser;
 let page;
 const checks = [];
 try {
-  const proxyPort = await listen(proxy), apiPort = await unusedPort(), uiPort = await unusedPort();
-  const api = `http://127.0.0.1:${apiPort}`, ui = `http://127.0.0.1:${uiPort}`;
+  const proxyPort = await listen(proxy), apiPort = Number(process.env.API_PORT) || await unusedPort(), uiPort = Number(process.env.UI_PORT) || await unusedPort();
+  const api = `http://127.0.0.1:${apiPort}`, ui = process.env.FRONTEND_URL || `http://127.0.0.1:${uiPort}`;
   start(process.env.LOGSONIC_BIN || path.join(tmpdir(), process.platform === 'win32' ? 'logsonic-security-bin.exe' : 'logsonic-security-bin'), ['-host', '127.0.0.1', '-port', String(apiPort), '-auto-port=false', '-storage', path.join(dir, 'index')], root, {
     LOGSONIC_AGENT_PROXY_URL: `http://127.0.0.1:${proxyPort}/v1/messages`, LOGSONIC_AGENT_PROVIDER: 'anthropic', LOGSONIC_AGENT_MODEL: 'hostile-fixture', LOGSONIC_AGENT_PROXY_KEY: 'fixture-only', LOGSONIC_AGENT_MCP_CONFIG: path.join(dir, 'no-mcp.json'),
   });
-  start(process.execPath, ['node_modules/vite/bin/vite.js', '--host', '127.0.0.1', '--port', String(uiPort), '--strictPort'], path.join(root, 'frontend'), { VITE_API_BASE_URL: api });
+  if (!process.env.FRONTEND_URL) {
+    start(process.execPath, ['node_modules/vite/bin/vite.js', '--host', '127.0.0.1', '--port', String(uiPort), '--strictPort'], path.join(root, 'frontend'), { VITE_API_BASE_URL: api });
+  }
   await Promise.all([waitURL(`${api}/api/v1/ping`), waitURL(ui)]);
   browser = await chromium.launch({ headless: true });
   page = await browser.newPage({ viewport: { width: 1440, height: 1000 } });
