@@ -108,14 +108,16 @@ type Manager struct {
 	path string
 	deps Deps
 
-	mu      sync.Mutex
-	watches map[string]*watchState
-	loops   map[string]*watchLoop
-	dirty   bool
-	closed  bool
-	ctx     context.Context
-	cancel  context.CancelFunc
-	started bool
+	mu        sync.Mutex
+	watches   map[string]*watchState
+	loops     map[string]*watchLoop
+	dirty     bool
+	closed    bool
+	ctx       context.Context
+	cancel    context.CancelFunc
+	started   bool
+	closeOnce sync.Once
+	closeErr  error
 
 	notifier *fsnotify.Watcher
 	// dirOwners maps a watched directory to the watch ids interested in it.
@@ -193,34 +195,34 @@ func (m *Manager) Start(ctx context.Context) {
 }
 
 // Close stops every watch, flushes state, and makes later writes no-ops.
+// Concurrent callers block until the single shutdown and state flush finish.
 func (m *Manager) Close() error {
-	m.mu.Lock()
-	if m.closed {
+	m.closeOnce.Do(func() {
+		m.mu.Lock()
+		m.closed = true
+		loops := make([]*watchLoop, 0, len(m.loops))
+		for _, l := range m.loops {
+			loops = append(loops, l)
+		}
+		cancel := m.cancel
+		notifier := m.notifier
 		m.mu.Unlock()
-		return nil
-	}
-	m.closed = true
-	loops := make([]*watchLoop, 0, len(m.loops))
-	for _, l := range m.loops {
-		loops = append(loops, l)
-	}
-	cancel := m.cancel
-	notifier := m.notifier
-	m.mu.Unlock()
 
-	for _, l := range loops {
-		l.stop()
-	}
-	if cancel != nil {
-		cancel()
-	}
-	if notifier != nil {
-		_ = notifier.Close()
-	}
-	m.wg.Wait()
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	return m.saveLocked()
+		for _, l := range loops {
+			l.stop()
+		}
+		if cancel != nil {
+			cancel()
+		}
+		if notifier != nil {
+			_ = notifier.Close()
+		}
+		m.wg.Wait()
+		m.mu.Lock()
+		m.closeErr = m.saveLocked()
+		m.mu.Unlock()
+	})
+	return m.closeErr
 }
 
 // ----------------------------------------------------------------------------
