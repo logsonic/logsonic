@@ -1175,7 +1175,7 @@ export const LogViewerTable = React.forwardRef((props, ref) => {
                 >
                   Supported:
                 </span>
-                {['.log', '.txt', '.json'].map((s) => (
+                {['.log', '.txt', '.json', '.jsonl'].map((s) => (
                   <span
                     key={s}
                     className="inline-flex items-center px-2 py-0.5"

@@ -197,4 +197,36 @@ describe('SourcesPanel', () => {
       '/import'
     );
   });
+
+  it('falls back to refreshed catalog row count in re-import toast when rowsStored is 0', async () => {
+    useSourcesStore.setState({
+      sources: [entry('file.apache.log', { rows: 25 })],
+      reimportSource: vi.fn().mockImplementation(async () => {
+        useSourcesStore.setState({
+          sources: [entry('file.apache.log', { rows: 25 })],
+          reimports: {
+            'file.apache.log': {
+              name: 'file.apache.log',
+              jobId: 'j2',
+              path: '/logs/file.apache.log',
+              rowsStored: 0,
+              state: 'done',
+            },
+          },
+        });
+      }),
+    });
+    renderPanel();
+    fireEvent.click(screen.getByText('file.apache.log'));
+    fireEvent.click(screen.getByRole('button', { name: 'Re-import' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Re-import', hidden: false }));
+    await waitFor(() =>
+      expect(toast).toHaveBeenCalledWith(
+        expect.objectContaining({
+          title: 'Re-imported file.apache.log',
+          description: '25 rows.',
+        })
+      )
+    );
+  });
 });

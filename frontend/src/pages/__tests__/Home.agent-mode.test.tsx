@@ -24,7 +24,7 @@ vi.mock('@/components/Home/LogSearch', () => ({
 vi.mock('@/components/Home/LogViewer/LogViewer', () => ({ LogViewer: () => <div>Log table</div> }));
 vi.mock('@/components/Home/Sidebar/CollapsiblePanel', () => ({
   LeftPanelContent: () => null,
-  SIDEBAR_WIDTHS: { EXPANDED: 320 },
+  SIDEBAR_WIDTHS: { EXPANDED: 320, MIN: 240, MAX: 640 },
 }));
 vi.mock('@/components/Home/SidebarPanel', () => ({ SidebarPanel: () => ({ tabs: [] }) }));
 vi.mock('@/components/Shell/LeftRail', () => ({ LeftRail: () => <div>Navigation rail</div> }));

@@ -176,7 +176,8 @@ async function main() {
 
     await check('clear-log confirmation removes indexed data', async () => {
       await page.keyboard.press('Escape');
-      await page.getByRole('button', { name: 'Clear logs' }).click();
+      await page.getByRole('button', { name: 'Workspace options' }).click();
+      await page.getByRole('menuitem', { name: /Clear logs/i }).click();
       await page.getByPlaceholder('delete').fill('delete');
       await page.getByRole('button', { name: 'Delete All', exact: true }).click();
       await page.waitForTimeout(500);

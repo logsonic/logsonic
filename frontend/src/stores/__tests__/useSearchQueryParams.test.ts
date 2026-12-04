@@ -326,3 +326,53 @@ describe("query history integration", () => {
     expect(useQueryHistoryStore.getState().entries[0].sources).toEqual(["app.log"]);
   });
 });
+
+describe("syncWithUrlParams", () => {
+  it("recomputes UTCTimeSince from updated relativeValue on #/?isRelative=true&relativeValue=all-time", () => {
+    // Simulate a persisted last-24-hours state before navigating to #/?isRelative=true&relativeValue=all-time
+    const oneDayAgo = Date.now() - 24 * 60 * 60 * 1000;
+    useSearchQueryParamsStore.setState({
+      isRelative: true,
+      relativeValue: "last-24-hours",
+      UTCTimeSince: new Date(oneDayAgo),
+      UTCTimeSinceMs: oneDayAgo,
+    });
+
+    const prevHash = window.location.hash;
+    window.history.replaceState(null, "", "#/?isRelative=true&relativeValue=all-time");
+    try {
+      useSearchQueryParamsStore.getState().syncWithUrlParams();
+      const next = useSearchQueryParamsStore.getState();
+      expect(next.isRelative).toBe(true);
+      expect(next.relativeValue).toBe("all-time");
+      // all-time spans ~50 years back, not 24 hours
+      const yearsBack = (next.UTCTimeToMs - next.UTCTimeSinceMs) / (365 * 24 * 60 * 60 * 1000);
+      expect(yearsBack).toBeGreaterThan(40);
+    } finally {
+      window.history.replaceState(null, "", prevHash || "#/");
+    }
+  });
+
+  it("recomputes UTCTimeSince when #?isRelative=true&relative=last-7-days changes preset", () => {
+    const oneHourAgo = Date.now() - 60 * 60 * 1000;
+    useSearchQueryParamsStore.setState({
+      isRelative: true,
+      relativeValue: "last-60-minutes",
+      UTCTimeSince: new Date(oneHourAgo),
+      UTCTimeSinceMs: oneHourAgo,
+    });
+
+    const prevHash = window.location.hash;
+    window.history.replaceState(null, "", "#?isRelative=true&relative=last-7-days");
+    try {
+      useSearchQueryParamsStore.getState().syncWithUrlParams();
+      const next = useSearchQueryParamsStore.getState();
+      expect(next.relativeValue).toBe("last-7-days");
+      const daysBack = (next.UTCTimeToMs - next.UTCTimeSinceMs) / (24 * 60 * 60 * 1000);
+      expect(daysBack).toBeGreaterThan(6.9);
+      expect(daysBack).toBeLessThan(7.1);
+    } finally {
+      window.history.replaceState(null, "", prevHash || "#/");
+    }
+  });
+});

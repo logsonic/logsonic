@@ -140,11 +140,14 @@ export const SourcesPanel = () => {
     if (!entry) return;
     try {
       await reimportSource(entry.name);
-      const result = useSourcesStore.getState().reimports[entry.name];
+      const state = useSourcesStore.getState();
+      const result = state.reimports[entry.name];
+      const updated = state.sources.find((s) => s.name === entry.name);
       if (result?.state === 'done') {
+        const rows = result.rowsStored > 0 ? result.rowsStored : (updated?.rows ?? 0);
         toast({
           title: `Re-imported ${entry.display_name || entry.name}`,
-          description: `${n(result.rowsStored)} rows.`,
+          description: `${n(rows)} rows.`,
         });
       } else if (result) {
         toast({

@@ -72,6 +72,7 @@ export const DateTimeRangeButton: FC = () => {
       <PopoverTrigger asChild>
         <Button
           variant="outline"
+          aria-label={`Time range: ${displayText || "Select time range"} (${tz})`}
           className={cn(
             "flex items-center gap-1.5 transition-colors whitespace-nowrap rounded-none",
             "h-full border-0"

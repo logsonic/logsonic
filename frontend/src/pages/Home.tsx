@@ -125,6 +125,7 @@ const Home = () => {
   const toggleAgent = useAgentStore((s) => s.togglePanel);
   const setAgentWidth = useAgentStore((s) => s.setPanelWidth);
   const [resizingAgent, setResizingAgent] = useState(false);
+  const [resizingSidebar, setResizingSidebar] = useState(false);
   const [windowWidth, setWindowWidth] = useState(() => window.innerWidth);
   useEffect(() => {
     const onResize = () => setWindowWidth(window.innerWidth);
@@ -238,7 +239,13 @@ const Home = () => {
       .then(() => triggerSearch());
   }, [triggerSearch]);
 
-  const sidebarTotalWidth = isCollapsed ? 0 : sidebarWidth;
+  const sidebarMin = SIDEBAR_WIDTHS.MIN ?? 240;
+  const sidebarRoom = windowWidth - RAIL_W - MIN_WORKSPACE_W;
+  const sidebarOverlay = sidebarRoom < sidebarMin;
+  const effectiveSidebarWidth = sidebarOverlay
+    ? Math.min(sidebarWidth, Math.max(sidebarMin, windowWidth - RAIL_W - 48))
+    : Math.min(sidebarWidth, sidebarRoom);
+  const sidebarTotalWidth = isCollapsed || sidebarOverlay ? 0 : effectiveSidebarWidth;
   const marginLeft = RAIL_W + sidebarTotalWidth;
   // The dock never squeezes the log view below MIN_WORKSPACE_W: it gives up
   // its own width first, and when even its minimum does not fit it lies over
@@ -370,8 +377,9 @@ const Home = () => {
         isCollapsed={isCollapsed}
         onToggleCollapse={togglePanelCollapse}
         tabs={tabs}
-        sidebarWidth={sidebarWidth}
+        sidebarWidth={effectiveSidebarWidth}
         onSidebarWidthChange={handleSidebarWidthChange}
+        onResizingChange={setResizingSidebar}
         leftOffset={RAIL_W}
         topOffset={TOPBAR_H}
         activeTabId={activeTabId}
@@ -386,7 +394,8 @@ const Home = () => {
           marginRight: `${marginRight}px`,
           marginTop: `${TOPBAR_H}px`,
           height: `calc(100vh - ${TOPBAR_H}px)`,
-          transition: resizingAgent ? undefined : 'margin-left 0.3s, margin-right 0.2s',
+          transition:
+            resizingAgent || resizingSidebar ? undefined : 'margin-left 0.3s, margin-right 0.2s',
         }}
       >
         <div className="flex-1 overflow-hidden flex flex-col">

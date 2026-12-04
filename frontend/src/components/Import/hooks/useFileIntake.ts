@@ -3,9 +3,15 @@ import { useCallback, useEffect } from 'react';
 import { useToast } from '@/hooks/use-toast';
 import { useImportStore } from '@/stores/useImportStore';
 
-export const ACCEPTED_TYPES = ['.log', '.txt', '.json'];
-export const ACCEPTED_MIME = ['text/plain', 'application/json'];
-export const ACCEPT_ATTR = '.log,.txt,.json,text/plain,application/json';
+export const ACCEPTED_TYPES = ['.log', '.txt', '.json', '.jsonl', '.ndjson'];
+export const ACCEPTED_MIME = [
+  'text/plain',
+  'application/json',
+  'application/jsonl',
+  'application/x-ndjson',
+];
+export const ACCEPT_ATTR =
+  '.log,.txt,.json,.jsonl,.ndjson,text/plain,application/json,application/jsonl,application/x-ndjson';
 export const MAX_FILE_SIZE = 5 * 1024 * 1024 * 1024; // 5 GiB; import itself remains chunked
 
 function getFileExtension(name: string): string {
@@ -30,7 +36,9 @@ export function partitionFiles(
   const seen = new Set(existingNames);
   for (const file of selected) {
     if (!isAcceptedFile(file)) {
-      errors.push(`"${file.name}" is not a supported file type (.log, .txt, .json)`);
+      errors.push(
+        `"${file.name}" is not a supported file type (.log, .txt, .json, .jsonl, .ndjson)`
+      );
       continue;
     }
     if (file.size > MAX_FILE_SIZE) {

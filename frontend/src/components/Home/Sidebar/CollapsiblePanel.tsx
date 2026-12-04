@@ -6,11 +6,13 @@ import { ReactNode, useCallback, useEffect, useRef, useState } from 'react';
 // Sidebar width constants - adjust these values to change all sidebar dimensions
 export const SIDEBAR_WIDTHS = {
   COLLAPSED: 64,  // Width in pixels when sidebar is collapsed
-  EXPANDED: 400   // Width in pixels when sidebar is expanded
+  EXPANDED: 400,  // Width in pixels when sidebar is expanded
+  MIN: 240,
+  MAX: 640,
 };
 
-const SIDEBAR_MIN_WIDTH = 240;
-const SIDEBAR_MAX_WIDTH = 640;
+const SIDEBAR_MIN_WIDTH = SIDEBAR_WIDTHS.MIN;
+const SIDEBAR_MAX_WIDTH = SIDEBAR_WIDTHS.MAX;
 
 // Tailwind classes for sidebar widths
 const SIDEBAR_WIDTH_CLASSES = {
@@ -59,6 +61,7 @@ export type LeftPanelContentProps = {
   tabs?: VerticalTab[];
   sidebarWidth?: number;
   onSidebarWidthChange?: (width: number) => void;
+  onResizingChange?: (resizing: boolean) => void;
   /** Pixels to offset the panel from the left edge (e.g. for a rail) */
   leftOffset?: number;
   /** Pixels to offset the panel from the top (e.g. for a topbar) */
@@ -79,6 +82,7 @@ export const LeftPanelContent = ({
   tabs = [],
   sidebarWidth,
   onSidebarWidthChange,
+  onResizingChange,
   leftOffset = 0,
   topOffset = 0,
   activeTabId,
@@ -129,6 +133,7 @@ export const LeftPanelContent = ({
   }, [isCollapsed, effectiveExpandedWidth]);
 
   // Resize drag handle logic
+  const [isResizing, setIsResizing] = useState(false);
   const isResizingRef = useRef(false);
   const startXRef = useRef(0);
   const startWidthRef = useRef(effectiveExpandedWidth);
@@ -136,6 +141,8 @@ export const LeftPanelContent = ({
   const handleResizeMouseDown = useCallback((e: React.MouseEvent) => {
     e.preventDefault();
     isResizingRef.current = true;
+    setIsResizing(true);
+    onResizingChange?.(true);
     startXRef.current = e.clientX;
     startWidthRef.current = effectiveExpandedWidth;
     document.body.style.cursor = 'col-resize';
@@ -144,12 +151,14 @@ export const LeftPanelContent = ({
     const onMouseMove = (e: MouseEvent) => {
       if (!isResizingRef.current) return;
       const delta = e.clientX - startXRef.current;
-      const newWidth = Math.max(SIDEBAR_MIN_WIDTH, Math.min(SIDEBAR_MAX_WIDTH, startWidthRef.current + delta));
+      const newWidth = Math.max(SIDEBAR_MIN_WIDTH, Math.min(SIDEBAR_MAX_WIDTH, Math.round(startWidthRef.current + delta)));
       onSidebarWidthChange?.(newWidth);
     };
 
     const onMouseUp = () => {
       isResizingRef.current = false;
+      setIsResizing(false);
+      onResizingChange?.(false);
       document.body.style.cursor = '';
       document.body.style.userSelect = '';
       document.removeEventListener('mousemove', onMouseMove);
@@ -158,7 +167,7 @@ export const LeftPanelContent = ({
 
     document.addEventListener('mousemove', onMouseMove);
     document.addEventListener('mouseup', onMouseUp);
-  }, [effectiveExpandedWidth, onSidebarWidthChange]);
+  }, [effectiveExpandedWidth, onSidebarWidthChange, onResizingChange]);
 
   const currentWidth = isCollapsed ? SIDEBAR_WIDTHS.COLLAPSED : effectiveExpandedWidth;
 
@@ -171,7 +180,8 @@ export const LeftPanelContent = ({
   return (
     <div
       className={cn(
-        "fixed bottom-0 z-50 transition-[width] duration-300",
+        "fixed bottom-0 z-50",
+        !isResizing && "transition-[width] duration-300",
         isCollapsed ? SIDEBAR_WIDTH_CLASSES.COLLAPSED : undefined
       )}
       style={{
@@ -301,15 +311,31 @@ export const LeftPanelContent = ({
       {/* Resize drag handle - only visible when expanded */}
       {!isCollapsed && onSidebarWidthChange && (
         <div
-          className="absolute top-0 right-0 bottom-0 w-1 cursor-col-resize group transition-colors z-10"
+          role="separator"
+          aria-orientation="vertical"
+          aria-label="Resize sidebar"
+          aria-valuemin={SIDEBAR_MIN_WIDTH}
+          aria-valuemax={SIDEBAR_MAX_WIDTH}
+          aria-valuenow={effectiveExpandedWidth}
+          tabIndex={0}
+          className="absolute top-0 -right-1 bottom-0 w-2 cursor-col-resize group transition-colors z-10"
           onMouseDown={handleResizeMouseDown}
+          onKeyDown={(e) => {
+            if (e.key === 'ArrowRight') {
+              e.preventDefault();
+              onSidebarWidthChange(Math.min(SIDEBAR_MAX_WIDTH, effectiveExpandedWidth + 24));
+            } else if (e.key === 'ArrowLeft') {
+              e.preventDefault();
+              onSidebarWidthChange(Math.max(SIDEBAR_MIN_WIDTH, effectiveExpandedWidth - 24));
+            }
+          }}
           title="Drag to resize sidebar"
           style={{ background: 'transparent' }}
           onMouseEnter={(e) => (e.currentTarget.style.background = 'var(--ls-accent-softer)')}
           onMouseLeave={(e) => (e.currentTarget.style.background = 'transparent')}
         >
           <div
-            className="absolute right-0 top-1/2 -translate-y-1/2 rounded-full opacity-0 group-hover:opacity-100 transition-opacity"
+            className="absolute left-1/2 -translate-x-1/2 top-1/2 -translate-y-1/2 rounded-full opacity-0 group-hover:opacity-100 transition-opacity"
             style={{ width: 2, height: 48, background: 'var(--ls-accent)' }}
           />
         </div>

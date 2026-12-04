@@ -51,6 +51,7 @@ export const DropZone: FC<DropZoneProps> = ({ native, onFiles }) => {
           <span className="ls-imp-pill">.log</span>
           <span className="ls-imp-pill">.txt</span>
           <span className="ls-imp-pill">.json</span>
+          <span className="ls-imp-pill">.jsonl</span>
         </div>
       </div>
       <div className="ls-imp-mono" style={{ fontSize: 12, color: 'var(--ls-text-3)' }}>

@@ -124,10 +124,10 @@ const getUrlParams = () => {
   
   // Get the hash part of the URL (excluding the # character)
   const hash = window.location.hash;
-  if (!hash || !hash.startsWith('#?')) return null;
+  if (!hash || (!hash.startsWith('#?') && !hash.startsWith('#/?'))) return null;
   
-  // Extract the query string part after #?
-  const queryString = hash.substring(2); // Remove the '#?' prefix
+  // Extract the query string part after ?
+  const queryString = hash.slice(hash.indexOf('?') + 1);
   const searchParams = new URLSearchParams(queryString);
   const params: Record<string, string> = {};
   
@@ -150,11 +150,13 @@ export const useSearchQueryParamsStore = create<SearchQueryParamsStoreState>()(
       
       // Set up browser history event listener
       if (typeof window !== 'undefined') {
-        window.addEventListener('popstate', () => {
-          // When browser navigation occurs, sync with URL params
-          const store = get();
-          store.syncWithUrlParams();
-        });
+        const syncFromLocation = () => {
+          if (isLandingRoute(window.location.hash)) {
+            get().syncWithUrlParams();
+          }
+        };
+        window.addEventListener('popstate', syncFromLocation);
+        window.addEventListener('hashchange', syncFromLocation);
       }
       
       return {
@@ -548,7 +550,7 @@ export const useSearchQueryParamsStore = create<SearchQueryParamsStoreState>()(
               // Check if it's a preset value
               const presetValues = RELATIVE_DATE_PRESETS.map(option => option.value);
               if (presetValues.includes(relativeParam)) {
-                if (state.relativeValue !== relativeParam) {
+                if (get().relativeValue !== relativeParam) {
                   set({ relativeValue: relativeParam });
                   shouldTriggerSearch = true;
                 }
@@ -558,9 +560,9 @@ export const useSearchQueryParamsStore = create<SearchQueryParamsStoreState>()(
                 if (match) {
                   const count = parseInt(match[1], 10);
                   const unit = match[2];
-                  
+                  const cur = get();
                   if (!isNaN(count) && 
-                      (state.customRelativeCount !== count || state.customRelativeUnit !== unit || state.relativeValue !== 'custom')) {
+                      (cur.customRelativeCount !== count || cur.customRelativeUnit !== unit || cur.relativeValue !== 'custom')) {
                     set({ 
                       relativeValue: 'custom',
                       customRelativeCount: count,
@@ -570,20 +572,16 @@ export const useSearchQueryParamsStore = create<SearchQueryParamsStoreState>()(
                   }
                 }
               }
-              
-              // Calculate actual date range based on relative settings
+            }
+
+            // Calculate actual date range based on the updated relative settings
+            if (urlParams.relative || urlParams.relativeValue !== undefined || !state.isRelative) {
+              const current = get();
               const now = new Date();
-              let startDate: Date;
-              
-              if (state.relativeValue === 'custom') {
-                // Calculate custom relative date
-                startDate = calculateRelativeDate(now, state.customRelativeUnit, state.customRelativeCount);
-              } else {
-                // Calculate preset relative date
-                startDate = calculatePresetRelativeDate(now, state.relativeValue);
-              }
-              
-              // Update the time range in the store
+              const startDate = current.relativeValue === 'custom'
+                ? calculateRelativeDate(now, current.customRelativeUnit, current.customRelativeCount)
+                : calculatePresetRelativeDate(now, current.relativeValue);
+
               set({
                 UTCTimeSince: startDate,
                 UTCTimeSinceMs: startDate.getTime(),
@@ -769,7 +767,7 @@ export const useSearchQueryParamsStore = create<SearchQueryParamsStoreState>()(
 // not, and must keep its hash -- pushing "#?…" over it would make a reload
 // or bookmark of that page land on home.
 function isLandingRoute(hash: string): boolean {
-  return hash === '' || hash === '#' || hash === '#/' || hash.startsWith('#?');
+  return hash === '' || hash === '#' || hash === '#/' || hash.startsWith('#?') || hash.startsWith('#/?');
 }
 
 // Initialize URL parameters if not present
@@ -793,7 +791,7 @@ if (typeof window !== 'undefined') {
     // case where we know the user just opened the app fresh.
     const isLandingHash =
       typeof window.location.hash === 'string' &&
-      window.location.hash.startsWith('#?');
+      (window.location.hash.startsWith('#?') || window.location.hash.startsWith('#/?'));
     setTimeout(() => {
       const store = useSearchQueryParamsStore.getState();
       if (isLandingHash && initialUrlParams.q) {

@@ -104,12 +104,20 @@ describe('partitionFiles', () => {
       [
         new File(['x'], 'notes.txt', { type: '' }),
         new File(['x'], 'data.json', { type: '' }),
+        new File(['x'], 'events.jsonl', { type: '' }),
+        new File(['x'], 'stream.ndjson', { type: '' }),
         new File(['x'], 'plain', { type: 'text/plain' }),
         big,
       ],
       new Set()
     );
-    expect(valid.map((f) => f.name)).toEqual(['notes.txt', 'data.json', 'plain']);
+    expect(valid.map((f) => f.name)).toEqual([
+      'notes.txt',
+      'data.json',
+      'events.jsonl',
+      'stream.ndjson',
+      'plain',
+    ]);
     expect(errors).toEqual(['"big.log" exceeds the 5 GiB size limit']);
   });
 });
