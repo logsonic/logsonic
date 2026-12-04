@@ -213,7 +213,7 @@ func (h *Services) startIngestFileJob(sessionID, canonicalPath string, members [
 // openMember / bytesTotal before launching (the sample import). originKind
 // is what the catalog records for the session's rows.
 func (h *Services) newIngestFileJob(sessionID, canonicalPath string, members []string, compression string, autoEnd bool, originKind string) (*ingestJob, context.Context) {
-	ctx, cancel := context.WithTimeout(h.ingestJobsCtx, ingestJobWallClock)
+	ctx, cancel := context.WithTimeout(h.currentIngestJobsCtx(), ingestJobWallClock)
 	job := &ingestJob{
 		id:          uuid.New().String(),
 		sessionID:   sessionID,

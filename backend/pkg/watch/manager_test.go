@@ -411,3 +411,80 @@ func TestCapAndDirGone(t *testing.T) {
 		return g.Error == "" && fileStateOf(t, m, w.ID, filepath.Join(dir, "new.log")).State == "following"
 	})
 }
+
+func TestWatchRefusesSymlinksAndCredentialPaths(t *testing.T) {
+	deps := &fakeDeps{}
+	m := newManager(t, t.TempDir(), deps.deps())
+	base := t.TempDir()
+
+	// Credential directories and symlinked watch directories must be refused at Create.
+	sshDir := filepath.Join(base, ".ssh")
+	awsDir := filepath.Join(base, ".aws")
+	gcloudDir := filepath.Join(base, ".config", "gcloud")
+	realLogs := filepath.Join(base, "real-logs")
+	for _, d := range []string{sshDir, awsDir, gcloudDir, realLogs} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	secretKey := filepath.Join(sshDir, "id_rsa")
+	write(t, secretKey, "PRIVATE KEY\n")
+	linkedLogs := filepath.Join(base, "linked-logs")
+	if err := os.Symlink(realLogs, linkedLogs); err != nil {
+		t.Skip("symlinks unsupported here")
+	}
+
+	for _, bad := range []string{"~/.ssh", sshDir, awsDir, gcloudDir, linkedLogs} {
+		if _, err := m.Create(types.WatchRequest{Dir: bad, Glob: "*"}); !errors.Is(err, ErrInvalid) {
+			t.Errorf("Create(%q): want ErrInvalid, got %v", bad, err)
+		}
+	}
+
+	// Inside a valid recursive watch with glob "*", symlinks and credential files/dirs
+	// must never be imported or followed.
+	nestedOK := filepath.Join(realLogs, "sub", "ok.log")
+	if err := os.MkdirAll(filepath.Dir(nestedOK), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	write(t, filepath.Join(realLogs, "app.log"), "line1\n")
+	write(t, nestedOK, "line2\n")
+	write(t, filepath.Join(realLogs, ".env"), "SECRET=1\n")
+	write(t, filepath.Join(realLogs, ".env.production"), "SECRET=2\n")
+	write(t, filepath.Join(realLogs, ".netrc"), "machine x password y\n")
+	nestedSSH := filepath.Join(realLogs, ".ssh")
+	_ = os.MkdirAll(nestedSSH, 0o755)
+	write(t, filepath.Join(nestedSSH, "id_ed25519.log"), "KEY\n")
+	_ = os.Symlink(secretKey, filepath.Join(realLogs, "symlink-key.log"))
+	outsideDir := filepath.Join(base, "outside")
+	_ = os.MkdirAll(outsideDir, 0o755)
+	write(t, filepath.Join(outsideDir, "escape.log"), "ESCAPE\n")
+	_ = os.Symlink(outsideDir, filepath.Join(realLogs, "linked-sub"))
+
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+	m.Start(ctx)
+	w, err := m.Create(types.WatchRequest{Dir: realLogs, Glob: "*", Pattern: "P", Recursive: true})
+	if err != nil {
+		t.Fatalf("Create valid watch: %v", err)
+	}
+	eventually(t, "app.log and sub/ok.log following", func() bool {
+		return fileStateOf(t, m, w.ID, filepath.Join(realLogs, "app.log")).State == "following" &&
+			fileStateOf(t, m, w.ID, nestedOK).State == "following"
+	})
+	time.Sleep(150 * time.Millisecond)
+
+	got, err := m.Get(w.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got.Files) != 2 {
+		t.Fatalf("expected only the 2 safe files tracked, got %+v", got.Files)
+	}
+	imports, _, _ := deps.snapshot()
+	for _, imp := range imports {
+		if strings.Contains(imp, ".env") || strings.Contains(imp, ".ssh") || strings.Contains(imp, ".netrc") ||
+			strings.Contains(imp, "symlink-key") || strings.Contains(imp, "escape.log") {
+			t.Fatalf("unsafe path was imported: %s", imp)
+		}
+	}
+}

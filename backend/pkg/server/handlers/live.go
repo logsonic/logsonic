@@ -586,6 +586,45 @@ func (s *TailSource) followFile() {
 	ticker := time.NewTicker(liveFlushInterval)
 	defer ticker.Stop()
 
+	readAvailable := func(curInfo os.FileInfo) error {
+		for {
+			// A stop during a long catch-up read must not wait for EOF:
+			// a watched file can be gigabytes, and Stop() only waits 5 s.
+			if s.ctx.Err() != nil {
+				return nil
+			}
+			n, readErr := file.Read(buf)
+			if n > 0 {
+				offset += int64(n)
+				pending = append(pending, buf[:n]...)
+				lines, rest := splitCompleteLines(pending)
+				pending = rest
+				if len(pending) > liveScanMaxLine {
+					return fmt.Errorf("live line exceeds %d-byte limit", liveScanMaxLine)
+				}
+				if err := s.processLines(lines); err != nil {
+					return err
+				}
+				if s.observer != nil && len(lines) > 0 {
+					progressInfo := curInfo
+					if st, statErr := file.Stat(); statErr == nil {
+						progressInfo = st
+					}
+					// The offset of the last complete line, not the read
+					// position: a resume from here starts on a line boundary.
+					s.observer.Progress(offset-int64(len(pending)), s.seq.Load(), progressInfo)
+				}
+			}
+			if readErr == nil {
+				continue
+			}
+			if errors.Is(readErr, io.EOF) {
+				return nil
+			}
+			return readErr
+		}
+	}
+
 	for {
 		select {
 		case <-s.ctx.Done():
@@ -594,6 +633,15 @@ func (s *TailSource) followFile() {
 			return
 		case <-ticker.C:
 			if rotated, nextInfo := fileChanged(s.path, info, offset); rotated {
+				// If the file was rotated by rename/recreate (different inode),
+				// drain any final lines written to the old descriptor before
+				// closing it so bursts right before logrotate are never dropped.
+				if info != nil && nextInfo != nil && !os.SameFile(info, nextInfo) {
+					if err := readAvailable(info); err != nil {
+						s.finish("error", err.Error())
+						return
+					}
+				}
 				// The old file is gone; any content already read but not
 				// yet proven complete belongs to it, so flush it now
 				// rather than folding it into lines from the new file.
@@ -612,37 +660,12 @@ func (s *TailSource) followFile() {
 				if s.observer != nil {
 					s.observer.Rotated(info)
 				}
+			} else if nextInfo != nil {
+				info = nextInfo
 			}
 
-			for {
-				// A stop during a long catch-up read must not wait for EOF:
-				// a watched file can be gigabytes, and Stop() only waits 5 s.
-				if s.ctx.Err() != nil {
-					break
-				}
-				n, readErr := file.Read(buf)
-				if n > 0 {
-					offset += int64(n)
-					pending = append(pending, buf[:n]...)
-					lines, rest := splitCompleteLines(pending)
-					pending = rest
-					if err := s.processLines(lines); err != nil {
-						s.finish("error", err.Error())
-						return
-					}
-					if s.observer != nil && len(lines) > 0 {
-						// The offset of the last complete line, not the read
-						// position: a resume from here starts on a line boundary.
-						s.observer.Progress(offset-int64(len(pending)), s.seq.Load(), info)
-					}
-				}
-				if readErr == nil {
-					continue
-				}
-				if errors.Is(readErr, io.EOF) {
-					break
-				}
-				s.finish("error", readErr.Error())
+			if err := readAvailable(info); err != nil {
+				s.finish("error", err.Error())
 				return
 			}
 		}

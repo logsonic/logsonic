@@ -55,7 +55,8 @@ type Services struct {
 	// StartIngestJobs still work; the real server replaces it with the
 	// same cleanupCtx that StartLive gets, so a shutdown cancels running
 	// jobs the same way it cancels tail sources.
-	ingestJobsCtx context.Context
+	ingestJobsCtxMu sync.RWMutex
+	ingestJobsCtx   context.Context
 
 	// catalogSync keeps a catalog rebuild from observing a batch that is
 	// already in the index but not yet recorded: every write path holds
@@ -125,7 +126,19 @@ func NewHandler(storage storage.StorageInterface, storagePath string) *Services 
 // next read, not awaited here. That mirrors TailManager.Start, which has the
 // same not-awaited-before-storage-close property; see ISSUES.md.
 func (s *Services) StartIngestJobs(ctx context.Context) {
+	s.ingestJobsCtxMu.Lock()
 	s.ingestJobsCtx = ctx
+	s.ingestJobsCtxMu.Unlock()
+}
+
+func (s *Services) currentIngestJobsCtx() context.Context {
+	s.ingestJobsCtxMu.RLock()
+	ctx := s.ingestJobsCtx
+	s.ingestJobsCtxMu.RUnlock()
+	if ctx != nil {
+		return ctx
+	}
+	return context.Background()
 }
 
 // CloseStorage flushes the sources catalog, then cleanly shuts down all open

@@ -16,13 +16,17 @@ type recordingObserver struct {
 	mu       sync.Mutex
 	offset   int64
 	seq      int64
+	size     int64
 	rotated  int
 	finished string
 }
 
-func (o *recordingObserver) Progress(offset, seq int64, _ os.FileInfo) {
+func (o *recordingObserver) Progress(offset, seq int64, info os.FileInfo) {
 	o.mu.Lock()
 	o.offset, o.seq = offset, seq
+	if info != nil {
+		o.size = info.Size()
+	}
 	o.mu.Unlock()
 }
 func (o *recordingObserver) Rotated(os.FileInfo) { o.mu.Lock(); o.rotated++; o.mu.Unlock() }
@@ -132,4 +136,68 @@ func TestStartFileAtResumesWithoutDuplicates(t *testing.T) {
 	}
 	waitFor(t, "read from 0 after a too-large offset", func() bool { o, _, _, _ := obs3.snapshot(); return o >= 104 })
 	h.Live.StopSource(id3)
+}
+
+func TestStartFileAtDrainsPreRotationLinesAndUpdatesSize(t *testing.T) {
+	dir := activateL2GConfig(t)
+	st, err := storagepkg.NewStorage(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { st.Close() })
+	h := NewHandler(st, dir)
+	t.Cleanup(func() { _ = h.Catalog.Close() })
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+	h.StartLive(ctx)
+
+	path := filepath.Join(t.TempDir(), "rot.log")
+	if err := os.WriteFile(path, []byte("2026-03-01T10:00:00Z INFO api init0\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	opts := types.IngestSessionOptions{
+		Name: "T", Pattern: "%{TIMESTAMP_ISO8601:timestamp} %{WORD:level} %{WORD:service} %{GREEDYDATA:message}",
+		Source: "watch.d.rot.log", Meta: map[string]interface{}{"_src": "watch.d.rot.log"},
+	}
+	obs := &recordingObserver{}
+	id, err := h.Live.StartFileAt(path, opts, 0, 0, obs, "watch")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer h.Live.StopSource(id)
+
+	waitFor(t, "initial line stored", func() bool { return docCount(t, st) == 1 })
+
+	// Append final lines to the old file AND immediately rename+recreate within
+	// the same millisecond (inside a single 250ms poll window): zero lines may be lost.
+	f, err := os.OpenFile(path, os.O_APPEND|os.O_WRONLY, 0o644)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _ = f.WriteString("2026-03-01T10:00:01Z INFO api prerot1\n2026-03-01T10:00:02Z INFO api prerot2\n")
+	_ = f.Close()
+	if err := os.Rename(path, path+".1"); err != nil {
+		t.Fatal(err)
+	}
+	postContent := "2026-03-01T10:00:03Z INFO api postrot1\n2026-03-01T10:00:04Z INFO api postrot2\n"
+	if err := os.WriteFile(path, []byte(postContent), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	waitFor(t, "all 5 lines stored and progress recorded across rotation", func() bool {
+		_, seq, rot, _ := obs.snapshot()
+		return docCount(t, st) == 5 && rot >= 1 && seq == 5
+	})
+
+	obs.mu.Lock()
+	gotSize := obs.size
+	gotOffset := obs.offset
+	gotRotated := obs.rotated
+	obs.mu.Unlock()
+	if gotRotated < 1 {
+		t.Fatalf("expected observer.Rotated call, got %d", gotRotated)
+	}
+	if gotSize != int64(len(postContent)) || gotOffset != int64(len(postContent)) {
+		t.Fatalf("expected updated FileInfo size & offset %d, got size=%d offset=%d", len(postContent), gotSize, gotOffset)
+	}
 }

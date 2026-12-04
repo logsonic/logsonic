@@ -254,16 +254,29 @@ func (m *Manager) Get(id string) (types.Watch, error) {
 // Create validates the request, persists the watch, and starts it if the
 // manager is running.
 func (m *Manager) Create(req types.WatchRequest) (types.Watch, error) {
+	if isCredentialPath(req.Dir) {
+		return types.Watch{}, fmt.Errorf("%w: refusing to watch credential path %q", ErrInvalid, req.Dir)
+	}
 	if !filepath.IsAbs(req.Dir) {
 		return types.Watch{}, fmt.Errorf("%w: dir must be an absolute path, got %q", ErrInvalid, req.Dir)
 	}
 	dir := filepath.Clean(req.Dir)
-	info, err := os.Stat(dir)
+	linfo, err := os.Lstat(dir)
 	if err != nil {
 		return types.Watch{}, fmt.Errorf("%w: %s: %v", ErrInvalid, dir, err)
 	}
-	if !info.IsDir() {
+	if linfo.Mode()&os.ModeSymlink != 0 {
+		return types.Watch{}, fmt.Errorf("%w: refusing to watch symlinked directory %s", ErrInvalid, dir)
+	}
+	if !linfo.IsDir() {
 		return types.Watch{}, fmt.Errorf("%w: %s is not a directory", ErrInvalid, dir)
+	}
+	resolved, err := filepath.EvalSymlinks(dir)
+	if err != nil {
+		return types.Watch{}, fmt.Errorf("%w: %s: %v", ErrInvalid, dir, err)
+	}
+	if isCredentialPath(dir) || isCredentialPath(resolved) {
+		return types.Watch{}, fmt.Errorf("%w: refusing to watch credential directory %s", ErrInvalid, dir)
 	}
 	glob := strings.TrimSpace(req.Glob)
 	if glob == "" {
@@ -288,7 +301,13 @@ func (m *Manager) Create(req types.WatchRequest) (types.Watch, error) {
 	}
 	m.mu.Lock()
 	for _, existing := range m.watches {
-		if existing.Dir == dir {
+		same := existing.Dir == dir
+		if !same {
+			if existingResolved, evalErr := filepath.EvalSymlinks(existing.Dir); evalErr == nil && existingResolved == resolved {
+				same = true
+			}
+		}
+		if same {
 			m.mu.Unlock()
 			return types.Watch{}, fmt.Errorf("%w: %s (watch %s)", ErrExists, dir, existing.ID)
 		}
@@ -585,9 +604,23 @@ type listing struct {
 }
 
 // listCandidates returns the matching files (by base name) under dir, and
-// with recursive the subdirectories to watch too. Symlinked directories are
-// never followed; symlinked files are (they're what the user pointed at).
+// with recursive the subdirectories to watch too. Symlinks (both directories
+// and files) and credential locations (~/.ssh, .aws, .env, ...) are refused.
 func listCandidates(dir, glob string, recursive bool) (listing, error) {
+	if isCredentialPath(dir) {
+		return listing{}, fmt.Errorf("refusing to watch credential directory %s", dir)
+	}
+	linfo, err := os.Lstat(dir)
+	if err != nil {
+		return listing{}, err
+	}
+	if linfo.Mode()&os.ModeSymlink != 0 {
+		return listing{}, fmt.Errorf("refusing to watch symlinked directory %s", dir)
+	}
+	if resolved, evalErr := filepath.EvalSymlinks(dir); evalErr == nil && isCredentialPath(resolved) {
+		return listing{}, fmt.Errorf("refusing to watch credential directory %s", dir)
+	}
+
 	var out listing
 	var walk func(d string) error
 	walk = func(d string) error {
@@ -597,6 +630,12 @@ func listCandidates(dir, glob string, recursive bool) (listing, error) {
 		}
 		for _, e := range entries {
 			p := filepath.Join(d, e.Name())
+			if e.Type()&os.ModeSymlink != 0 {
+				continue
+			}
+			if isCredentialPath(p) {
+				continue
+			}
 			if e.IsDir() {
 				if recursive {
 					out.dirs = append(out.dirs, p)
@@ -606,13 +645,10 @@ func listCandidates(dir, glob string, recursive bool) (listing, error) {
 				}
 				continue
 			}
-			if e.Type()&os.ModeSymlink != 0 {
-				info, err := os.Stat(p)
-				if err != nil || info.IsDir() {
-					continue
-				}
-			}
 			if ok, _ := filepath.Match(glob, e.Name()); !ok {
+				continue
+			}
+			if resolved, evalErr := filepath.EvalSymlinks(p); evalErr != nil || isCredentialPath(resolved) {
 				continue
 			}
 			info, err := os.Stat(p)

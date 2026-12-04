@@ -466,17 +466,9 @@ func (s *Server) Start() error {
 		Handler: s.router,
 	}
 
-	// Accept connections before announcing the URL so the macOS WKWebView (and
-	// any other client that loads immediately) cannot race an unbound Serve().
-	serverErr := make(chan error, 1)
-	go func() {
-		if err := httpServer.Serve(ln); err != nil && err != http.ErrServerClosed {
-			serverErr <- err
-		}
-	}()
-	fmt.Printf("Server listening on %s\n", url)
-
-	// Start session cleanup goroutine; cancel it on shutdown.
+	// Start background services before accepting HTTP connections so an
+	// immediate client request (e.g. POST /api/v1/ingest/file right after
+	// /api/v1/ping) never races service initialization.
 	cleanupCtx, cancelCleanup := context.WithCancel(context.Background())
 	handlers.StartSessionCleanup(cleanupCtx, s.services)
 	s.services.StartLive(cleanupCtx)
@@ -486,11 +478,19 @@ func (s *Server) Start() error {
 	if s.services.Catalog != nil {
 		s.services.Catalog.Start(cleanupCtx)
 	}
-
-	// Apply retention now and once a day; cancelled on shutdown.
 	if s.services.Retention != nil {
 		s.services.Retention.Start(cleanupCtx)
 	}
+
+	// Accept connections before announcing the URL so the macOS WKWebView (and
+	// any other client that loads immediately) cannot race an unbound Serve().
+	serverErr := make(chan error, 1)
+	go func() {
+		if err := httpServer.Serve(ln); err != nil && err != http.ErrServerClosed {
+			serverErr <- err
+		}
+	}()
+	fmt.Printf("Server listening on %s\n", url)
 
 	// Open the web UI once the listener is up.
 	if s.config.OpenBrowser {

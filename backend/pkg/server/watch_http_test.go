@@ -338,3 +338,50 @@ func TestWatchAutoDetect(t *testing.T) {
 	})
 	until(t, "rows", func() bool { return totalFor(t, ts, "watch.auto.apache.log") > 1000 })
 }
+
+func TestWatchHTTPRecursiveAndCredentialRefusal(t *testing.T) {
+	_, ts, pattern := watchServer(t, "")
+	base := t.TempDir()
+	sshDir := filepath.Join(base, ".ssh")
+	_ = os.MkdirAll(sshDir, 0o755)
+	secretKey := filepath.Join(sshDir, "id_rsa")
+	_ = os.WriteFile(secretKey, []byte("2026-03-01T10:00:00Z INFO ssh SECRETKEYTOKEN\n"), 0o644)
+
+	watchDir := filepath.Join(base, "svc")
+	_ = os.MkdirAll(filepath.Join(watchDir, "sub", "deep"), 0o755)
+	linkDir := filepath.Join(base, "svc-link")
+	if err := os.Symlink(watchDir, linkDir); err != nil {
+		t.Skip("symlinks unsupported here")
+	}
+
+	var errResp types.ErrorResponse
+	if code := do(t, ts, http.MethodPost, "/api/v1/watches", types.WatchRequest{Dir: sshDir, Glob: "*"}, &errResp); code != http.StatusBadRequest || errResp.Code != "INVALID_WATCH" {
+		t.Fatalf("watch .ssh must return 400 INVALID_WATCH, got %d %+v", code, errResp)
+	}
+	if code := do(t, ts, http.MethodPost, "/api/v1/watches", types.WatchRequest{Dir: "~/.ssh", Glob: "*"}, &errResp); code != http.StatusBadRequest || errResp.Code != "INVALID_WATCH" {
+		t.Fatalf("watch ~/.ssh must return 400 INVALID_WATCH, got %d %+v", code, errResp)
+	}
+	if code := do(t, ts, http.MethodPost, "/api/v1/watches", types.WatchRequest{Dir: linkDir, Glob: "*.log"}, &errResp); code != http.StatusBadRequest || errResp.Code != "INVALID_WATCH" {
+		t.Fatalf("watch symlink dir must return 400 INVALID_WATCH, got %d %+v", code, errResp)
+	}
+
+	nestedLog := filepath.Join(watchDir, "sub", "deep", "app.log")
+	_ = os.WriteFile(nestedLog, []byte(lines("2026-03-01", 0, 6)), 0o644)
+	_ = os.WriteFile(filepath.Join(watchDir, ".env"), []byte("2026-03-01T10:00:00Z INFO env ENVSECRETTOKEN\n"), 0o644)
+	_ = os.Symlink(secretKey, filepath.Join(watchDir, "leak.log"))
+
+	w := createWatch(t, ts, types.WatchRequest{Dir: watchDir, Glob: "*", Pattern: pattern, Recursive: true})
+	until(t, "nested log indexed", func() bool {
+		return totalFor(t, ts, "watch.svc.sub.deep.app.log") == 6
+	})
+	time.Sleep(250 * time.Millisecond)
+
+	var secretHits types.LogResponse
+	do(t, ts, http.MethodGet, "/api/v1/logs?limit=10&query=SECRETKEYTOKEN+OR+ENVSECRETTOKEN&start_date=2000-01-01T00:00:00Z&end_date=2100-01-01T00:00:00Z", nil, &secretHits)
+	if secretHits.TotalCount != 0 {
+		t.Fatalf("credential or symlinked files leaked into index: %d hits", secretHits.TotalCount)
+	}
+	if f := watchFile(t, ts, w.ID, nestedLog); f.State != "following" || f.Size == 0 {
+		t.Fatalf("nested file state: %+v", f)
+	}
+}

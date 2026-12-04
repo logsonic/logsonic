@@ -8,6 +8,7 @@ import (
 	"log"
 	"logsonic/pkg/ingestfile"
 	"logsonic/pkg/types"
+	"maps"
 	"net/http"
 	"strings"
 	"sync"
@@ -377,6 +378,8 @@ func newIngestSession(req types.IngestSessionOptions) (string, *sessionStartErro
 
 	sessionOptions := types.IngestSessionOptions{
 		Name:            req.Name,
+		Priority:        req.Priority,
+		CustomPatterns:  maps.Clone(req.CustomPatterns),
 		Pattern:         req.Pattern,
 		Source:          req.Source,
 		SmartDecoder:    req.SmartDecoder,
@@ -388,7 +391,7 @@ func newIngestSession(req types.IngestSessionOptions) (string, *sessionStartErro
 		TimestampConfig: req.TimestampConfig,
 		// Meta is freely passed through so callers can stamp every
 		// record with additional fields.
-		Meta:      req.Meta,
+		Meta:      maps.Clone(req.Meta),
 		Multiline: req.Multiline,
 	}
 

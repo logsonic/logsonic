@@ -451,3 +451,104 @@ func TestSameFileTwiceKeepsCatalogAtIndexCount(t *testing.T) {
 	endSession(t, ts, sidB)
 	check("conc.log", "after two concurrent imports")
 }
+
+func TestReimportWithCustomGrokOverrideAndLibraryEdit(t *testing.T) {
+	_, ts := newTestServer(t, Config{Host: "localhost", Port: ":0"})
+	path := filepath.Join(t.TempDir(), "custom-reimport.log")
+	var content strings.Builder
+	for i := 0; i < 15; i++ {
+		fmt.Fprintf(&content, "2026-03-10T10:00:%02dZ REQ-%d tenant=acme env=prod\n", i, 100+i)
+	}
+	if err := os.WriteFile(path, []byte(content.String()), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	// Seed with DEFAULT_PATTERN so req_id and tenant are not extracted initially.
+	var started types.IngestResponse
+	if code := do(t, ts, http.MethodPost, "/api/v1/ingest/start", map[string]any{
+		"name": "DEFAULT_PATTERN", "pattern": "%{GREEDYDATA:message}",
+		"source": "custom.re.log", "meta": map[string]string{"_src": "custom.re.log"},
+	}, &started); code != 200 {
+		t.Fatalf("start seed: %d", code)
+	}
+	status, accepted := ingestFile(t, ts, started.SessionID, path, false)
+	if status != http.StatusAccepted {
+		t.Fatalf("ingest/file: %d", status)
+	}
+	if job := pollIngestJob(t, ts, accepted.JobID, 5*time.Second); job.State != "done" || job.RowsStored != 15 {
+		t.Fatalf("seed job: %+v", job)
+	}
+	endSession(t, ts, started.SessionID)
+
+	// Invalid custom Grok override fails before deleting existing rows.
+	var errResp types.ErrorResponse
+	if code := do(t, ts, http.MethodPost, "/api/v1/sources/custom.re.log/reimport", map[string]any{
+		"name":    "BAD_CUSTOM",
+		"pattern": "%{NO_SUCH_PRIMITIVE_XYZ:field}",
+	}, &errResp); code != http.StatusBadRequest || !strings.Contains(errResp.Details, "nothing was deleted") {
+		t.Fatalf("bad override: %d %+v", code, errResp)
+	}
+	if n := totalFor(t, ts, "custom.re.log"); n != 15 {
+		t.Fatalf("rows after failed override: %d, want 15", n)
+	}
+
+	// Valid inline custom Grok override with custom_patterns extracts structured fields.
+	var re types.SourceReimportResponse
+	if code := do(t, ts, http.MethodPost, "/api/v1/sources/custom.re.log/reimport", map[string]any{
+		"name":            "CUSTOM_ACME",
+		"pattern":         "%{TIMESTAMP_ISO8601:timestamp} %{REQID:req_id} tenant=%{WORD:tenant} env=%{WORD:env}",
+		"custom_patterns": map[string]string{"REQID": "REQ-[0-9]+"},
+	}, &re); code != http.StatusAccepted || re.RowsDeleted != 15 {
+		t.Fatalf("reimport with custom override: %d %+v", code, re)
+	}
+	if job := pollIngestJob(t, ts, re.JobID, 5*time.Second); job.State != "done" || job.RowsStored != 15 {
+		t.Fatalf("override job: %+v", job)
+	}
+
+	var out types.LogResponse
+	qParams := url.Values{"limit": {"5"}, "_src": {"custom.re.log"}, "query": {"tenant:acme"}, "start_date": {"2000-01-01T00:00:00Z"}, "end_date": {"2100-01-01T00:00:00Z"}}
+	do(t, ts, http.MethodGet, "/api/v1/logs?"+qParams.Encode(), nil, &out)
+	if out.TotalCount != 15 || len(out.Logs) == 0 || !strings.HasPrefix(fmt.Sprint(out.Logs[0]["req_id"]), "REQ-") {
+		t.Fatalf("expected 15 structured rows with req_id, got total=%d logs=%+v", out.TotalCount, out.Logs)
+	}
+
+	// Subsequent body-less reimport preserves CustomPatterns from ImportOptions.
+	if code := do(t, ts, http.MethodPost, "/api/v1/sources/custom.re.log/reimport", nil, &re); code != http.StatusAccepted {
+		t.Fatalf("body-less reimport after custom_patterns: %d %+v", code, re)
+	}
+	if job := pollIngestJob(t, ts, re.JobID, 5*time.Second); job.State != "done" || job.RowsStored != 15 {
+		t.Fatalf("second reimport job: %+v", job)
+	}
+
+	// Saved library pattern edited via PUT /api/v1/grok is picked up on reimport.
+	libName := "LIB_REIMPORT_TEST"
+	if code := do(t, ts, http.MethodPost, "/api/v1/grok", types.GrokPatternRequest{
+		Name:    libName,
+		Pattern: "%{TIMESTAMP_ISO8601:timestamp} %{GREEDYDATA:rest}",
+	}, nil); code != http.StatusCreated && code != http.StatusConflict {
+		t.Fatalf("create grok: %d", code)
+	}
+	if code := do(t, ts, http.MethodPost, "/api/v1/sources/custom.re.log/reimport", map[string]any{"name": libName}, &re); code != http.StatusAccepted {
+		t.Fatalf("reimport by saved name: %d", code)
+	}
+	if job := pollIngestJob(t, ts, re.JobID, 5*time.Second); job.State != "done" {
+		t.Fatalf("saved-name job: %+v", job)
+	}
+	if code := do(t, ts, http.MethodPut, "/api/v1/grok", types.GrokPatternRequest{
+		Name:    libName,
+		Pattern: "%{TIMESTAMP_ISO8601:timestamp} %{NOTSPACE:req_id} tenant=%{WORD:tenant} env=%{WORD:env_v2}",
+	}, nil); code != http.StatusOK {
+		t.Fatalf("update grok: %d", code)
+	}
+	if code := do(t, ts, http.MethodPost, "/api/v1/sources/custom.re.log/reimport", nil, &re); code != http.StatusAccepted {
+		t.Fatalf("reimport after PUT /grok: %d", code)
+	}
+	if job := pollIngestJob(t, ts, re.JobID, 5*time.Second); job.State != "done" {
+		t.Fatalf("updated-grok job: %+v", job)
+	}
+	qParams.Set("query", "env_v2:prod")
+	do(t, ts, http.MethodGet, "/api/v1/logs?"+qParams.Encode(), nil, &out)
+	if out.TotalCount != 15 {
+		t.Fatalf("expected updated saved pattern field env_v2:prod on 15 rows, got %d", out.TotalCount)
+	}
+}

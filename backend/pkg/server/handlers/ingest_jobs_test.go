@@ -1,6 +1,8 @@
 package handlers
 
 import (
+	"context"
+	"sync"
 	"testing"
 	"time"
 )
@@ -57,4 +59,25 @@ func TestIngestJobSnapshotFreezesRateAfterFinish(t *testing.T) {
 	if first.RateLinesPerS < 90 || first.RateLinesPerS > 110 {
 		t.Fatalf("rate = %v, want ~100 lines/s (100 lines over the 1s between startedAt and finishedAt)", first.RateLinesPerS)
 	}
+}
+
+func TestStartIngestJobsConcurrentWithNewJob(t *testing.T) {
+	svc := &Services{ingestJobsCtx: context.Background()}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	var wg sync.WaitGroup
+	for i := 0; i < 8; i++ {
+		wg.Add(2)
+		go func() {
+			defer wg.Done()
+			svc.StartIngestJobs(ctx)
+		}()
+		go func() {
+			defer wg.Done()
+			job, _ := svc.newIngestFileJob("sess", "/tmp/nonexistent.log", nil, "", false, "file")
+			job.cancel()
+		}()
+	}
+	wg.Wait()
 }

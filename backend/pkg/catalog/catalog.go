@@ -268,8 +268,7 @@ func (c *Catalog) Record(b Batch) {
 		e.LastTS = &t
 	}
 	if b.ImportOptions != nil {
-		opts := *b.ImportOptions
-		e.ImportOptions = &opts
+		e.ImportOptions = cloneImportOptions(b.ImportOptions)
 	}
 	if b.ImportID != "" {
 		if c.lastImport[b.Source] == b.ImportID && len(e.Imports) > 0 {
@@ -787,8 +786,7 @@ func cloneEntry(e *types.SourceEntry) types.SourceEntry {
 	out.Aliases = make([]string, len(e.Aliases))
 	copy(out.Aliases, e.Aliases)
 	if e.ImportOptions != nil {
-		opts := *e.ImportOptions
-		out.ImportOptions = &opts
+		out.ImportOptions = cloneImportOptions(e.ImportOptions)
 	}
 	if e.FirstTS != nil {
 		t := *e.FirstTS
@@ -799,6 +797,38 @@ func cloneEntry(e *types.SourceEntry) types.SourceEntry {
 		out.LastTS = &t
 	}
 	return out
+}
+
+func cloneImportOptions(in *types.IngestSessionOptions) *types.IngestSessionOptions {
+	if in == nil {
+		return nil
+	}
+	opts := *in
+	if in.CustomPatterns != nil {
+		opts.CustomPatterns = make(map[string]string, len(in.CustomPatterns))
+		for k, v := range in.CustomPatterns {
+			opts.CustomPatterns[k] = v
+		}
+	}
+	if in.Meta != nil {
+		opts.Meta = make(map[string]interface{}, len(in.Meta))
+		for k, v := range in.Meta {
+			opts.Meta[k] = v
+		}
+	}
+	if in.SourceMTime != nil {
+		t := *in.SourceMTime
+		opts.SourceMTime = &t
+	}
+	if in.TimestampConfig != nil {
+		tc := *in.TimestampConfig
+		opts.TimestampConfig = &tc
+	}
+	if in.Multiline != nil {
+		ml := *in.Multiline
+		opts.Multiline = &ml
+	}
+	return &opts
 }
 
 // RowSummary is what SummarizeRows derives for one stored _src value.

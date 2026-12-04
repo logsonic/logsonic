@@ -5,14 +5,19 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log"
+	"maps"
 	"net/http"
 	"net/url"
+	"strings"
 
 	"logsonic/pkg/catalog"
+	"logsonic/pkg/timeresolve"
 	"logsonic/pkg/types"
 
 	"github.com/go-chi/chi/v5"
+	l2g "github.com/logsonic/log2grok/pkg/log2grok"
 )
 
 // sourceNameParam is the {name} segment as the client meant it. chi hands
@@ -296,9 +301,133 @@ func (h *Services) HandleRenameSource(w http.ResponseWriter, r *http.Request) {
 	json.NewEncoder(w).Encode(entry)
 }
 
+type reimportOverrideRequest struct {
+	Name            string                  `json:"name,omitempty"`
+	Priority        *int                    `json:"priority,omitempty"`
+	CustomPatterns  map[string]string       `json:"custom_patterns,omitempty"`
+	Pattern         string                  `json:"pattern,omitempty"`
+	GrokPattern     string                  `json:"grok_pattern,omitempty"`
+	Grok            string                  `json:"grok,omitempty"`
+	SmartDecoder    *bool                   `json:"smart_decoder,omitempty"`
+	ForceTimezone   *string                 `json:"force_timezone,omitempty"`
+	ForceStartYear  *string                 `json:"force_start_year,omitempty"`
+	ForceStartMonth *string                 `json:"force_start_month,omitempty"`
+	ForceStartDay   *string                 `json:"force_start_day,omitempty"`
+	TimestampConfig *timeresolve.Resolution `json:"timestamp_config,omitempty"`
+	Multiline       *types.MultilineConfig  `json:"multiline,omitempty"`
+}
+
+func (h *Services) applyReimportOptions(base types.IngestSessionOptions, sourceName string, over *reimportOverrideRequest) types.IngestSessionOptions {
+	opts := base
+	opts.CustomPatterns = maps.Clone(base.CustomPatterns)
+	opts.Meta = maps.Clone(base.Meta)
+
+	overrodePattern := false
+	if over != nil {
+		pat := strings.TrimSpace(over.Pattern)
+		if pat == "" {
+			pat = strings.TrimSpace(over.GrokPattern)
+		}
+		if pat == "" {
+			pat = strings.TrimSpace(over.Grok)
+		}
+		name := strings.TrimSpace(over.Name)
+		switch {
+		case pat != "":
+			overrodePattern = true
+			opts.Pattern = pat
+			if name != "" {
+				opts.Name = name
+			} else if pat == "auto" {
+				opts.Name = "auto"
+			} else if opts.Name == "" || opts.Name == "auto" || opts.Name == DefaultPatternName {
+				opts.Name = "CUSTOM_PATTERN"
+			}
+			if over.CustomPatterns != nil {
+				opts.CustomPatterns = maps.Clone(over.CustomPatterns)
+			} else if pat == "auto" {
+				opts.CustomPatterns = nil
+			}
+		case name != "":
+			overrodePattern = true
+			opts.Name = name
+			if name == "auto" {
+				opts.Pattern = "auto"
+				opts.CustomPatterns = nil
+			} else {
+				opts.Pattern = ""
+				opts.CustomPatterns = maps.Clone(over.CustomPatterns)
+			}
+		case over.CustomPatterns != nil:
+			opts.CustomPatterns = maps.Clone(over.CustomPatterns)
+		}
+		if over.Priority != nil {
+			opts.Priority = *over.Priority
+		}
+		if over.SmartDecoder != nil {
+			opts.SmartDecoder = *over.SmartDecoder
+		}
+		if over.ForceTimezone != nil {
+			opts.ForceTimezone = *over.ForceTimezone
+		}
+		if over.ForceStartYear != nil {
+			opts.ForceStartYear = *over.ForceStartYear
+		}
+		if over.ForceStartMonth != nil {
+			opts.ForceStartMonth = *over.ForceStartMonth
+		}
+		if over.ForceStartDay != nil {
+			opts.ForceStartDay = *over.ForceStartDay
+		}
+		if over.TimestampConfig != nil {
+			tc := *over.TimestampConfig
+			opts.TimestampConfig = &tc
+		}
+		if over.Multiline != nil {
+			ml := *over.Multiline
+			opts.Multiline = &ml
+		}
+	}
+
+	// When replaying a saved pattern with no inline override, refresh its Grok
+	// body from the library so edits made via PUT /api/v1/grok take effect on
+	// re-import.
+	if !overrodePattern && opts.Pattern != "auto" && opts.Name != "" {
+		libName := strings.TrimPrefix(opts.Name, "library:")
+		for _, kp := range l2g.ListLibrary() {
+			if kp.Name == libName {
+				opts.Pattern = kp.Pattern
+				if len(kp.CustomPatterns) > 0 {
+					opts.CustomPatterns = maps.Clone(kp.CustomPatterns)
+				}
+				if opts.TimestampConfig == nil && h.PatternTimestamps != nil {
+					if r, ok := h.PatternTimestamps.Snapshot()[libName]; ok {
+						rCopy := r
+						opts.TimestampConfig = &rCopy
+					}
+				}
+				break
+			}
+		}
+	}
+
+	// Pin the target source so rows always land under the existing catalog key.
+	if opts.Source == "" {
+		opts.Source = sourceName
+	}
+	if _, hasMetaSrc := opts.Meta["_src"]; hasMetaSrc || opts.Source != sourceName {
+		if opts.Meta == nil {
+			opts.Meta = map[string]interface{}{}
+		}
+		opts.Meta["_src"] = sourceName
+	}
+	return opts
+}
+
 // @Summary Re-import a source from its origin path
-// @Description Requires an origin path that is still readable and the options recorded at its last path import. Validates the path and compiles the pattern first, then deletes the source's rows and starts a path-ingest job (same as POST /ingest/file) that stores them again under the same _src. The catalog entry is kept with zero rows — display name, aliases, origin, pattern and import history survive — and fills as the job runs. 409 while a tail or job is writing to the source; 400 when the path is gone or the source was never path-imported.
+// @Description Requires an origin path that is still readable and the options recorded at its last path import (with optional Grok/session overrides in the JSON body). Validates the path and compiles the pattern first, then deletes the source's rows and starts a path-ingest job (same as POST /ingest/file) that stores them again under the same _src. The catalog entry is kept with zero rows — display name, aliases, origin, pattern and import history survive — and fills as the job runs. 409 while a tail or job is writing to the source; 400 when the path is gone or the source was never path-imported.
 // @Tags sources
+// @Accept json
 // @Produce json
 // @Param name path string true "Source name (stored _src)"
 // @Success 202 {object} types.SourceReimportResponse
@@ -336,20 +465,45 @@ func (h *Services) HandleReimportSource(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 
+	var over *reimportOverrideRequest
+	if r.Body != nil && r.ContentLength != 0 {
+		var parsed reimportOverrideRequest
+		if decErr := json.NewDecoder(http.MaxBytesReader(w, r.Body, 256*1024)).Decode(&parsed); decErr != nil && !errors.Is(decErr, io.EOF) {
+			w.WriteHeader(http.StatusBadRequest)
+			json.NewEncoder(w).Encode(types.ErrorResponse{
+				Status: "error", Error: "Invalid request body", Code: "INVALID_REQUEST",
+				Details: decErr.Error() + " — nothing was deleted",
+			})
+			return
+		} else if decErr == nil {
+			over = &parsed
+		}
+	}
+
 	// Everything that can fail on input happens before any row is touched:
-	// the path must still open and the recorded pattern must still compile.
+	// the path must still open and the effective pattern must compile.
 	canonical, members, compression, openErr := openFileForImport(r.Context(), entry.Origin.Path, false)
 	if openErr != nil {
 		w.WriteHeader(http.StatusBadRequest)
 		json.NewEncoder(w).Encode(types.ErrorResponse{Status: "error", Error: openErr.message, Code: "INVALID_PATH", Details: entry.Origin.Path + ": " + openErr.details + " — nothing was deleted"})
 		return
 	}
-	sessionID, startErr := newIngestSession(*entry.ImportOptions)
+	opts := h.applyReimportOptions(*entry.ImportOptions, entry.Name, over)
+	sessionID, startErr := newIngestSession(opts)
 	if startErr != nil {
 		w.WriteHeader(http.StatusBadRequest)
 		json.NewEncoder(w).Encode(types.ErrorResponse{Status: "error", Error: startErr.message, Code: startErr.code, Details: startErr.details + " — nothing was deleted"})
 		return
 	}
+
+	sessionMapMutex.RLock()
+	if created, ok := sessionMap[sessionID]; ok {
+		entry.PatternName = created.Options.Name
+		entry.Pattern = created.Options.Pattern
+		optsCopy := created.Options
+		entry.ImportOptions = &optsCopy
+	}
+	sessionMapMutex.RUnlock()
 
 	deleted, err := h.deleteSourceRows(r.Context(), entry)
 	// Keep the entry (rename, aliases, origin, pattern, history) with zero
