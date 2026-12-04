@@ -28,6 +28,9 @@ var deleteSourceBatch = 5000 // var so a test can shrink it to exercise the lega
 // deleted documents vanish from the result, so the "next page" is simply
 // the first 5000 again, and legacy verification stays exact across batches.
 func (s *Storage) DeleteBySource(ctx context.Context, source string, dates []string) (rows int, daysTouched []string, err error) {
+	if s.isClosed() {
+		return 0, nil, ErrStorageClosed
+	}
 	if source == "" {
 		return 0, nil, fmt.Errorf("empty source name")
 	}
@@ -35,31 +38,43 @@ func (s *Storage) DeleteBySource(ctx context.Context, source string, dates []str
 		if err := ctx.Err(); err != nil {
 			return rows, daysTouched, err
 		}
-		s.mu.RLock()
-		index, ok := s.indices[date]
-		s.mu.RUnlock()
-		if !ok {
-			continue
-		}
-		legacy := index.Mapping().AnalyzerNameForPath("_src") != "keyword"
 		dayRows := 0
 		for {
-			ids, err := sourceCandidateIDs(index, source, legacy)
-			if err != nil {
-				return rows, daysTouched, fmt.Errorf("delete source %q from %s: %w", source, date, err)
+			done, batchDeleted, batchErr := func() (bool, int, error) {
+				s.mu.RLock()
+				defer s.mu.RUnlock()
+				if s.closed {
+					return false, 0, ErrStorageClosed
+				}
+				index, ok := s.indices[date]
+				if !ok {
+					return true, 0, nil
+				}
+				legacy := index.Mapping().AnalyzerNameForPath("_src") != "keyword"
+				ids, err := sourceCandidateIDs(index, source, legacy)
+				if err != nil {
+					return false, 0, fmt.Errorf("delete source %q from %s: %w", source, date, err)
+				}
+				if len(ids) == 0 {
+					return true, 0, nil
+				}
+				batch := index.NewBatch()
+				for _, id := range ids {
+					batch.Delete(id)
+				}
+				if err := index.Batch(batch); err != nil {
+					return false, 0, fmt.Errorf("delete source %q from %s: %w", source, date, err)
+				}
+				return false, len(ids), nil
+			}()
+			if batchErr != nil {
+				return rows, daysTouched, batchErr
 			}
-			if len(ids) == 0 {
+			dayRows += batchDeleted
+			rows += batchDeleted
+			if done {
 				break
 			}
-			batch := index.NewBatch()
-			for _, id := range ids {
-				batch.Delete(id)
-			}
-			if err := index.Batch(batch); err != nil {
-				return rows, daysTouched, fmt.Errorf("delete source %q from %s: %w", source, date, err)
-			}
-			dayRows += len(ids)
-			rows += len(ids)
 			if err := ctx.Err(); err != nil {
 				return rows, daysTouched, err
 			}
@@ -148,6 +163,9 @@ func sourceCandidateIDsPaged(index bleve.Index, source string, first *bleve.Sear
 func (s *Storage) RemoveDay(date string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if s.closed {
+		return ErrStorageClosed
+	}
 	if index, ok := s.indices[date]; ok {
 		if err := index.Close(); err != nil {
 			return fmt.Errorf("close index %s: %w", date, err)

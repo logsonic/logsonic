@@ -67,10 +67,13 @@ func (s *TemplateStorage) GetDocCount(date string) (uint64, error) {
 	if err := validTemplateDate(date); err != nil {
 		return 0, err
 	}
+	s.store.mu.RLock()
 	index, ok := s.store.indices[date]
 	if !ok {
+		s.store.mu.RUnlock()
 		return 0, nil
 	}
+	defer s.store.mu.RUnlock()
 	return index.DocCount()
 }
 func (s *TemplateStorage) IndexDirSize(date string) (int64, error) {

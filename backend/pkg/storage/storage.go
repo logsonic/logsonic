@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"sort"
 	"strconv"
 	"strings"
@@ -20,13 +21,24 @@ import (
 	bolt "go.etcd.io/bbolt"
 )
 
+// ErrStorageClosed is returned when an operation is attempted on a closed Storage.
+var ErrStorageClosed = errors.New("storage is closed")
+
 // Storage handles log data persistence using Bleve with time-based sharding
 type Storage struct {
 	baseDir    string
 	memoryOnly bool                   // Query cache for TemplateStorage; never creates persistent Bleve files.
-	mu         sync.RWMutex           // protects indices map
+	mu         sync.RWMutex           // protects indices map and guards active index handles from Close/Clear/RemoveDay
 	indices    map[string]bleve.Index // Map of date -> index
 	writerLock *bolt.DB
+	closed     bool
+}
+
+func (s *Storage) isClosed() bool {
+	s.mu.RLock()
+	closed := s.closed
+	s.mu.RUnlock()
+	return closed
 }
 
 // StorageInterface defines the methods implemented by *Storage.
@@ -111,6 +123,10 @@ func NewStorage(baseDir string) (_ *Storage, err error) {
 func (s *Storage) Close() error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if s.closed {
+		return nil
+	}
+	s.closed = true
 
 	var firstErr error
 	for date, index := range s.indices {
@@ -206,6 +222,10 @@ var kvConfig = map[string]interface{}{
 func (s *Storage) getOrCreateIndex(date string) (bleve.Index, error) {
 	// Fast path: index already open.
 	s.mu.RLock()
+	if s.closed {
+		s.mu.RUnlock()
+		return nil, ErrStorageClosed
+	}
 	index, exists := s.indices[date]
 	s.mu.RUnlock()
 	if exists {
@@ -214,6 +234,9 @@ func (s *Storage) getOrCreateIndex(date string) (bleve.Index, error) {
 
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if s.closed {
+		return nil, ErrStorageClosed
+	}
 
 	// Re-check inside write lock (another goroutine may have created it).
 	if index, exists = s.indices[date]; exists {
@@ -254,7 +277,11 @@ func BuildDocID(log map[string]interface{}, source string, fallbackSeq int) stri
 	if v, ok := log["_seq"].(int64); ok {
 		seqID = v
 	}
-	return fmt.Sprintf("%d-%s-%012d", log["timestamp"].(time.Time).UnixNano(), source, seqID)
+	var unixNano int64
+	if ts, ok := log["timestamp"].(time.Time); ok {
+		unixNano = ts.UnixNano()
+	}
+	return fmt.Sprintf("%d-%s-%012d", unixNano, source, seqID)
 }
 
 // Store saves the parsed log data to appropriate daily indices.
@@ -268,70 +295,151 @@ type datedLog struct {
 	log   map[string]interface{}
 }
 
+func commitDateShardBatch(index bleve.Index, date string, dateLogs []datedLog, source string, docIDs []string) error {
+	mapping := index.Mapping()
+	batch := index.NewBatch()
+	for _, entry := range dateLogs {
+		log := entry.log
+		logCopy := make(map[string]interface{}, len(log))
+		for k, v := range log {
+			logCopy[k] = v
+			if k == "timestamp" || strings.HasPrefix(k, "_") {
+				continue
+			}
+			str, ok := v.(string)
+			if !ok {
+				continue
+			}
+			if intVal, err := strconv.ParseInt(str, 10, 64); err == nil {
+				logCopy[k] = intVal
+				continue
+			}
+			if floatVal, err := strconv.ParseFloat(str, 64); err == nil {
+				logCopy[k] = floatVal
+			}
+		}
+		// Disambiguate by the session-global `_seq` when present:
+		// the batch index resets every ingest chunk, so two lines from
+		// different chunks that share a timestamp + source would otherwise
+		// produce the same docID and silently overwrite each other. `_seq`
+		// is monotonic across the whole session, so it keeps every line a
+		// distinct document. Falls back to the original input index for
+		// callers (tests) that don't stamp `_seq`.
+		docID := BuildDocID(log, source, entry.index)
+		docIDs[entry.index] = docID
+		doc, err := buildOptimizedDocument(mapping, docID, logCopy)
+		if err != nil {
+			return fmt.Errorf("failed to index log entry: %w", err)
+		}
+		if err := batch.IndexAdvanced(doc); err != nil {
+			return fmt.Errorf("failed to add log entry to batch: %w", err)
+		}
+	}
+	if err := index.Batch(batch); err != nil {
+		return fmt.Errorf("failed to commit batch for date %s: %w", date, err)
+	}
+	return nil
+}
+
 // StoreWithIDs saves parsed log data and returns the generated document IDs in
 // the same order as the input rows.
 func (s *Storage) StoreWithIDs(logs []map[string]interface{}, source string) ([]string, error) {
+	if s.isClosed() {
+		return nil, ErrStorageClosed
+	}
 	docIDs := make([]string, len(logs))
+	if len(logs) == 0 {
+		return docIDs, nil
+	}
 
-	// Group logs by date.
+	// Group logs by date and validate timestamps before writing any shard.
 	logsByDate := make(map[string][]datedLog)
 	for i, log := range logs {
-		ts := log["timestamp"].(time.Time)
+		ts, ok := log["timestamp"].(time.Time)
+		if !ok {
+			return nil, fmt.Errorf("row %d has no time.Time timestamp", i)
+		}
 		date := ts.Format("2006-01-02")
 		logsByDate[date] = append(logsByDate[date], datedLog{index: i, log: log})
 	}
 
-	for date, dateLogs := range logsByDate {
-		index, err := s.getOrCreateIndex(date)
-		if err != nil {
-			return nil, fmt.Errorf("failed to get index for date %s: %w", date, err)
-		}
+	dates := make([]string, 0, len(logsByDate))
+	for date := range logsByDate {
+		dates = append(dates, date)
+	}
+	sort.Strings(dates)
 
-		batch := index.NewBatch()
-		for _, entry := range dateLogs {
-			log := entry.log
-			logCopy := make(map[string]interface{}, len(log))
-			for k, v := range log {
-				logCopy[k] = v
-			}
-			for k, v := range log {
-				if k == "timestamp" || strings.HasPrefix(k, "_") {
-					continue
-				}
-				str, ok := v.(string)
-				if !ok {
-					continue
-				}
-				if intVal, err := strconv.ParseInt(str, 10, 64); err == nil {
-					logCopy[k] = intVal
-					continue
-				}
-				if floatVal, err := strconv.ParseFloat(str, 64); err == nil {
-					logCopy[k] = floatVal
-				}
-			}
-			// Disambiguate by the session-global `_seq` when present:
-			// the batch index resets every ingest chunk, so two lines from
-			// different chunks that share a timestamp + source would otherwise
-			// produce the same docID and silently overwrite each other. `_seq`
-			// is monotonic across the whole session, so it keeps every line a
-			// distinct document. Falls back to the original input index for
-			// callers (tests) that don't stamp `_seq`.
-			docID := BuildDocID(log, source, entry.index)
-			docIDs[entry.index] = docID
-			doc, err := buildOptimizedDocument(index.Mapping(), docID, logCopy)
-			if err != nil {
-				return nil, fmt.Errorf("failed to index log entry: %w", err)
-			}
-			if err := batch.IndexAdvanced(doc); err != nil {
-				return nil, fmt.Errorf("failed to add log entry to batch: %w", err)
+	// Ensure all target shards exist before acquiring the read lease so
+	// Close/Clear/PruneOlderThan/RemoveDay cannot close a shard mid-Batch.
+	for {
+		for _, date := range dates {
+			if _, err := s.getOrCreateIndex(date); err != nil {
+				return nil, fmt.Errorf("failed to get index for date %s: %w", date, err)
 			}
 		}
-		if err := index.Batch(batch); err != nil {
-			return nil, fmt.Errorf("failed to commit batch for date %s: %w", date, err)
+		s.mu.RLock()
+		if s.closed {
+			s.mu.RUnlock()
+			return nil, ErrStorageClosed
 		}
+		allOpen := true
+		for _, date := range dates {
+			if _, ok := s.indices[date]; !ok {
+				allOpen = false
+				break
+			}
+		}
+		if allOpen {
+			break
+		}
+		s.mu.RUnlock()
+	}
+	defer s.mu.RUnlock()
+
+	if len(dates) == 1 {
+		date := dates[0]
+		if err := commitDateShardBatch(s.indices[date], date, logsByDate[date], source, docIDs); err != nil {
+			return nil, err
+		}
+		return docIDs, nil
 	}
 
+	workers := min(len(dates), max(2, runtime.NumCPU()))
+	workCh := make(chan string, len(dates))
+	for _, date := range dates {
+		workCh <- date
+	}
+	close(workCh)
+
+	var wg sync.WaitGroup
+	var errMu sync.Mutex
+	var firstErr error
+	for w := 0; w < workers; w++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for date := range workCh {
+				errMu.Lock()
+				failed := firstErr != nil
+				errMu.Unlock()
+				if failed {
+					return
+				}
+				if err := commitDateShardBatch(s.indices[date], date, logsByDate[date], source, docIDs); err != nil {
+					errMu.Lock()
+					if firstErr == nil {
+						firstErr = err
+					}
+					errMu.Unlock()
+					return
+				}
+			}
+		}()
+	}
+	wg.Wait()
+	if firstErr != nil {
+		return nil, firstErr
+	}
 	return docIDs, nil
 }
 
@@ -339,6 +447,9 @@ func (s *Storage) StoreWithIDs(logs []map[string]interface{}, source string) ([]
 func (s *Storage) Clear() error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if s.closed {
+		return ErrStorageClosed
+	}
 
 	// Close all open indices first
 	for date, index := range s.indices {
@@ -371,11 +482,17 @@ func (s *Storage) Clear() error {
 // skipped rather than treated as expired, so a stray directory is never deleted.
 func (s *Storage) PruneOlderThan(maxAge time.Duration) (int, error) {
 	if maxAge <= 0 {
+		if s.isClosed() {
+			return 0, ErrStorageClosed
+		}
 		return 0, nil
 	}
 
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if s.closed {
+		return 0, ErrStorageClosed
+	}
 
 	cutoff := time.Now().Add(-maxAge)
 	pattern := filepath.Join(s.baseDir, "logs-*.bleve")
@@ -417,8 +534,12 @@ func (s *Storage) PruneOlderThan(maxAge time.Duration) (int, error) {
 
 // List returns all available dates that have indices
 func (s *Storage) List() ([]string, error) {
+	s.mu.RLock()
+	if s.closed {
+		s.mu.RUnlock()
+		return nil, ErrStorageClosed
+	}
 	if s.memoryOnly {
-		s.mu.RLock()
 		defer s.mu.RUnlock()
 		dates := make([]string, 0, len(s.indices))
 		for date := range s.indices {
@@ -427,6 +548,7 @@ func (s *Storage) List() ([]string, error) {
 		sort.Strings(dates)
 		return dates, nil
 	}
+	s.mu.RUnlock()
 
 	// Get all .bleve directories in baseDir
 	pattern := filepath.Join(s.baseDir, "logs-*.bleve")
@@ -451,6 +573,9 @@ func (s *Storage) List() ([]string, error) {
 // IndexDirSize is the on-disk size of one day-index directory (the sum of
 // its files), for the per-day table on GET /storage. A missing day is 0.
 func (s *Storage) IndexDirSize(date string) (int64, error) {
+	if s.isClosed() {
+		return 0, ErrStorageClosed
+	}
 	var total int64
 	root := filepath.Join(s.baseDir, "logs-"+date+".bleve")
 	err := filepath.Walk(root, func(_ string, info os.FileInfo, walkErr error) error {
@@ -475,17 +600,26 @@ func (s *Storage) BaseDir() string {
 
 // GetDocCount returns the number of documents in the index for a specific date
 func (s *Storage) GetDocCount(date string) (uint64, error) {
-
-	index, err := s.getOrCreateIndex(date)
-	if err != nil {
+	if _, err := s.getOrCreateIndex(date); err != nil {
 		return 0, fmt.Errorf("failed to get index for date %s: %w", date, err)
 	}
-
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	if s.closed {
+		return 0, ErrStorageClosed
+	}
+	index, ok := s.indices[date]
+	if !ok {
+		return 0, nil
+	}
 	return index.DocCount()
 }
 
 // DeleteByIds removes logs with matching document IDs from storage
 func (s *Storage) DeleteByIds(ids []string) (int, error) {
+	if s.isClosed() {
+		return 0, ErrStorageClosed
+	}
 	if len(ids) == 0 {
 		return 0, nil
 	}
@@ -513,36 +647,44 @@ func (s *Storage) DeleteByIds(ids []string) (int, error) {
 
 	// For each date index, check for matching document IDs
 	for _, date := range dates {
-		index, err := s.getOrCreateIndex(date)
-		if err != nil {
+		if _, err := s.getOrCreateIndex(date); err != nil {
 			return deletedCount, fmt.Errorf("failed to get index for date %s: %w", date, err)
 		}
-
-		// Create a batch for deletions
-		batch := index.NewBatch()
-		batchDeletes := 0
-
-		// Process each ID
-		for id := range idMap {
-			doc, err := index.Document(id)
-			if err != nil {
-				return deletedCount, fmt.Errorf("failed to read document %s from index %s: %w", id, date, err)
+		batchDeletes, batchErr := func() (int, error) {
+			s.mu.RLock()
+			defer s.mu.RUnlock()
+			if s.closed {
+				return 0, ErrStorageClosed
 			}
-			if doc == nil {
-				continue
+			index, ok := s.indices[date]
+			if !ok {
+				return 0, nil
 			}
-
-			batch.Delete(id)
-			batchDeletes++
+			batch := index.NewBatch()
+			count := 0
+			for id := range idMap {
+				doc, err := index.Document(id)
+				if err != nil {
+					return 0, fmt.Errorf("failed to read document %s from index %s: %w", id, date, err)
+				}
+				if doc == nil {
+					continue
+				}
+				batch.Delete(id)
+				count++
+			}
+			if batch.Size() > 0 {
+				if err := index.Batch(batch); err != nil {
+					return 0, fmt.Errorf("error deleting documents from index %s: %w", date, err)
+				}
+				return count, nil
+			}
+			return 0, nil
+		}()
+		if batchErr != nil {
+			return deletedCount, batchErr
 		}
-
-		// Only execute the batch if there are operations to perform
-		if batch.Size() > 0 {
-			if err := index.Batch(batch); err != nil {
-				return deletedCount, fmt.Errorf("error deleting documents from index %s: %w", date, err)
-			}
-			deletedCount += batchDeletes
-		}
+		deletedCount += batchDeletes
 	}
 
 	return deletedCount, nil

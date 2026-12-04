@@ -39,10 +39,24 @@ func registerManageTools(s *server.MCPServer, c *client) {
 		p.Set("limit", "1")
 		p.Set("include_facets", "true")
 		p.Set("include_distribution", "false")
-		for arg, param := range map[string]string{"query": "query", "source": "_src", "start_date": "start_date", "end_date": "end_date"} {
+		for arg, param := range map[string]string{"query": "query", "source": "_src"} {
 			if v := strings.TrimSpace(req.GetString(arg, "")); v != "" {
 				p.Set(param, v)
 			}
+		}
+		startDate, err := optionalDateArg(req, "start_date")
+		if err != nil {
+			return nil, err
+		}
+		if startDate != "" {
+			p.Set("start_date", startDate)
+		}
+		endDate, err := optionalDateArg(req, "end_date")
+		if err != nil {
+			return nil, err
+		}
+		if endDate != "" {
+			p.Set("end_date", endDate)
 		}
 		data, err := c.get("/logs", p)
 		if err != nil {

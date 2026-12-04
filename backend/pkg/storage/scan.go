@@ -56,6 +56,9 @@ func (s *Storage) ScanRows(ctx context.Context, options SearchOptions, maxRows i
 	// (re-resolving indexes between batches) is on the next-10 list.
 	s.mu.RLock()
 	defer s.mu.RUnlock()
+	if s.closed {
+		return ScanResult{}, ErrStorageClosed
+	}
 
 	indexes := make([]bleve.Index, 0, len(selectedDates))
 	timestampsIndexed := true
@@ -101,7 +104,12 @@ func (s *Storage) ScanRows(ctx context.Context, options SearchOptions, maxRows i
 	if err != nil {
 		return ScanResult{}, err
 	}
-	alias := bleve.NewIndexAlias(indexes...)
+	var alias bleve.Index
+	if len(indexes) == 1 {
+		alias = indexes[0]
+	} else {
+		alias = bleve.NewIndexAlias(indexes...)
+	}
 	scan := rowScan{ctx: ctx, alias: alias, base: baseQuery, fields: requested, timeFilter: timestampsIndexed, maxRows: maxRows, fn: fn}
 
 	// Each search-after batch re-collects every match after the cursor, so
@@ -130,6 +138,11 @@ func (s *Storage) ScanRows(ctx context.Context, options SearchOptions, maxRows i
 	width := hi.Sub(lo) / time.Duration(slices)
 	if width <= 0 {
 		slices = 1
+	}
+	if timestampsIndexed && slices > 1 && len(indexes) > 1 {
+		if err := scan.populateShardBounds(indexes, options.StartDate, options.EndDate); err != nil {
+			return ScanResult{}, err
+		}
 	}
 	stalled := false
 	for i := slices - 1; i >= 0 && scan.rows < maxRows; i-- {
@@ -165,15 +178,89 @@ const (
 // seams with few rows.
 var scanBatchSize = 2*scanSliceRows + 1
 
+type shardBound struct {
+	index bleve.Index
+	minTS time.Time
+	maxTS time.Time
+}
+
 type rowScan struct {
 	ctx        context.Context
-	alias      bleve.IndexAlias
+	alias      bleve.Index
+	shards     []shardBound
 	base       query.Query
 	fields     []string
 	timeFilter bool
 	maxRows    int
 	rows       int
 	fn         func(map[string]interface{})
+}
+
+func (r *rowScan) populateShardBounds(indexes []bleve.Index, from, to time.Time) error {
+	q := r.query(from, to)
+	bounds := make([]shardBound, 0, len(indexes))
+	for _, idx := range indexes {
+		var pair [2]time.Time
+		empty := false
+		for i, order := range []string{"asc", "desc"} {
+			req := bleve.NewSearchRequest(q)
+			req.Size = 1
+			req.Fields = []string{"timestamp"}
+			req.SortByCustom(timestampSort(order))
+			res, err := idx.SearchInContext(r.ctx, req)
+			if err != nil {
+				return err
+			}
+			if len(res.Hits) == 0 {
+				empty = true
+				break
+			}
+			raw, ok := res.Hits[0].Fields["timestamp"].(string)
+			if !ok {
+				empty = true
+				break
+			}
+			ts, ok := parseHitTimestamp(raw)
+			if !ok {
+				empty = true
+				break
+			}
+			pair[i] = ts
+		}
+		if empty {
+			continue
+		}
+		// Stored Bleve datetime strings keep whole seconds while indexed terms
+		// keep nanoseconds; pad by 1s on both sides so sub-second rows at a
+		// shard boundary are never excluded.
+		bounds = append(bounds, shardBound{
+			index: idx,
+			minTS: pair[0].Add(-time.Second),
+			maxTS: pair[1].Add(time.Second),
+		})
+	}
+	r.shards = bounds
+	return nil
+}
+
+func (r *rowScan) targetForSlice(from, to time.Time) bleve.Index {
+	if len(r.shards) == 0 {
+		return r.alias
+	}
+	var matching []bleve.Index
+	for _, sb := range r.shards {
+		if !sb.maxTS.Before(from) && !sb.minTS.After(to) {
+			matching = append(matching, sb.index)
+		}
+	}
+	switch len(matching) {
+	case 0:
+		return nil
+	case 1:
+		return matching[0]
+	default:
+		return bleve.NewIndexAlias(matching...)
+	}
 }
 
 func (r *rowScan) query(from, to time.Time) query.Query {
@@ -220,6 +307,10 @@ func (r *rowScan) span(from, to time.Time) (time.Time, time.Time, error) {
 // maxRows rows have been passed in total. It returns false when the cursor
 // stalled before the range was exhausted.
 func (r *rowScan) walk(from, to time.Time) (bool, error) {
+	target := r.targetForSlice(from, to)
+	if target == nil {
+		return true, nil
+	}
 	// Dedupe by document ID across batches: the shared timestampSort cursor
 	// re-includes rows that share a timestamp at a search-after seam (see
 	// search_page_seams_test.go / ISSUES.md), and a count must be exact for
@@ -245,7 +336,7 @@ func (r *rowScan) walk(from, to time.Time) (bool, error) {
 		if len(searchAfter) > 0 {
 			request.SetSearchAfter(searchAfter)
 		}
-		result, err := r.alias.SearchInContext(r.ctx, request)
+		result, err := target.SearchInContext(r.ctx, request)
 		if err != nil {
 			return false, err
 		}
@@ -262,7 +353,7 @@ func (r *rowScan) walk(from, to time.Time) (bool, error) {
 			}
 			seen[hit.ID] = struct{}{}
 			newHits++
-			entry, timestamp, ok := pageHitToLog(hit.ID, hit.Fields)
+			entry, timestamp, ok := scanHitToLog(hit.ID, hit.Fields)
 			// With an indexed timestamp the query already applied the exact
 			// range. Re-checking the stored value would drop sub-second rows
 			// near a slice edge, because the stored text keeps whole seconds.

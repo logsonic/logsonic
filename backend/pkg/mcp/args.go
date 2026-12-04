@@ -4,8 +4,12 @@ import (
 	"encoding/json"
 	"fmt"
 	"maps"
+	"math"
+	"strconv"
 	"strings"
+	"time"
 
+	"github.com/araddon/dateparse"
 	"github.com/mark3labs/mcp-go/mcp"
 )
 
@@ -95,4 +99,85 @@ func requiredString(req mcp.CallToolRequest, key string) (string, error) {
 		return "", fmt.Errorf("%s is required", key)
 	}
 	return v, nil
+}
+
+// optionalIntRange parses an optional integer argument and enforces [minVal, maxVal].
+// It rejects non-integers, unparseable strings, and out-of-bounds numbers so
+// malformed arguments fail loudly instead of silently falling back to defaults.
+func optionalIntRange(req mcp.CallToolRequest, key string, minVal, maxVal int) (int, bool, error) {
+	raw, ok := req.GetArguments()[key]
+	if !ok || raw == nil {
+		return 0, false, nil
+	}
+	var parsed int64
+	switch v := raw.(type) {
+	case int:
+		parsed = int64(v)
+	case int64:
+		parsed = v
+	case float64:
+		if math.IsNaN(v) || math.IsInf(v, 0) || math.Trunc(v) != v {
+			return 0, false, fmt.Errorf("%s must be a whole integer", key)
+		}
+		parsed = int64(v)
+	case json.Number:
+		n, err := v.Int64()
+		if err != nil {
+			return 0, false, fmt.Errorf("%s must be an integer: %w", key, err)
+		}
+		parsed = n
+	case string:
+		trimmed := strings.TrimSpace(v)
+		if trimmed == "" {
+			return 0, false, nil
+		}
+		n, err := strconv.ParseInt(trimmed, 10, 64)
+		if err != nil {
+			return 0, false, fmt.Errorf("%s must be an integer: %w", key, err)
+		}
+		parsed = n
+	default:
+		return 0, false, fmt.Errorf("%s must be an integer", key)
+	}
+	if parsed < int64(minVal) || parsed > int64(maxVal) {
+		return 0, false, fmt.Errorf("%s must be between %d and %d", key, minVal, maxVal)
+	}
+	return int(parsed), true, nil
+}
+
+// optionalDateArg validates an optional RFC3339 / dateparse / Unix-seconds time bound.
+func optionalDateArg(req mcp.CallToolRequest, key string) (string, error) {
+	raw, ok := req.GetArguments()[key]
+	if !ok || raw == nil {
+		return "", nil
+	}
+	var s string
+	switch v := raw.(type) {
+	case string:
+		s = strings.TrimSpace(v)
+		if s == "" {
+			return "", nil
+		}
+	case float64:
+		if math.IsNaN(v) || math.IsInf(v, 0) {
+			return "", fmt.Errorf("%s: invalid timestamp", key)
+		}
+		return strconv.FormatInt(int64(v), 10), nil
+	case int64:
+		return strconv.FormatInt(v, 10), nil
+	case int:
+		return strconv.Itoa(v), nil
+	default:
+		return "", fmt.Errorf("%s must be an RFC3339 timestamp string", key)
+	}
+	if _, err := time.Parse(time.RFC3339Nano, s); err == nil {
+		return s, nil
+	}
+	if _, err := dateparse.ParseAny(s); err == nil {
+		return s, nil
+	}
+	if _, err := strconv.ParseInt(s, 10, 64); err == nil {
+		return s, nil
+	}
+	return "", fmt.Errorf("%s: invalid timestamp %q (expected RFC3339, e.g. 2025-01-15T10:00:00Z)", key, s)
 }

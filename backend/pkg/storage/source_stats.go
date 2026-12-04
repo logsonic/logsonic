@@ -44,8 +44,11 @@ const legacyReadPageSize = 10000
 // day returns an empty slice, not an error.
 func (s *Storage) SourceStats(date string) ([]SourceDayStats, error) {
 	s.mu.RLock()
+	defer s.mu.RUnlock()
+	if s.closed {
+		return nil, ErrStorageClosed
+	}
 	index, ok := s.indices[date]
-	s.mu.RUnlock()
 	if !ok {
 		return nil, nil
 	}
@@ -60,8 +63,11 @@ func (s *Storage) SourceStats(date string) ([]SourceDayStats, error) {
 // catalog logs this so a slow rebuild is explainable.
 func (s *Storage) LegacySourceShard(date string) bool {
 	s.mu.RLock()
+	defer s.mu.RUnlock()
+	if s.closed {
+		return false
+	}
 	index, ok := s.indices[date]
-	s.mu.RUnlock()
 	if !ok {
 		return false
 	}

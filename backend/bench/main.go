@@ -133,7 +133,14 @@ func run(lines int64, days, startupDays, startupDocsPerDay, iterations, warmup i
 		return err
 	}
 	scenarios = append(scenarios, histogram)
-	fmt.Printf("bench: histogram (100 buckets, match-all) p50=%.2fms p95=%.2fms\n", histogram.P50, histogram.P95)
+	fmt.Printf("bench: histogram (100 buckets, match-all) p50=%.2fms p95=%.2fms p99=%.2fms\n", histogram.P50, histogram.P95, histogram.P99)
+
+	scanRows, err := runScanScenario(ctx, store, "scan_rows", "", days, min(iterations, 10), min(warmup, 2), 300_000)
+	if err != nil {
+		return err
+	}
+	scenarios = append(scenarios, scanRows)
+	fmt.Printf("bench: scan_rows (%d rows) p50=%.2fms p95=%.2fms p99=%.2fms\n", scanRows.ComputedOver, scanRows.P50, scanRows.P95, scanRows.P99)
 
 	if err := store.Close(); err != nil {
 		return fmt.Errorf("close search storage: %w", err)

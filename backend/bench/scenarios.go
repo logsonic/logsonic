@@ -19,6 +19,7 @@ type scenarioResult struct {
 	Value           float64 `json:"value,omitempty"`
 	P50             float64 `json:"p50,omitempty"`
 	P95             float64 `json:"p95,omitempty"`
+	P99             float64 `json:"p99,omitempty"`
 	Query           string  `json:"query,omitempty"`
 	SelectivityHits int     `json:"selectivity_hits,omitempty"`
 	Iterations      int     `json:"iterations,omitempty"`
@@ -71,6 +72,7 @@ func runSearchScenario(ctx context.Context, store *storage.Storage, name, query 
 		Iterations: iterations, WarmupDiscarded: warmup,
 		P50: msFloat(percentile(durations, 0.50)),
 		P95: msFloat(percentile(durations, 0.95)),
+		P99: msFloat(percentile(durations, 0.99)),
 	}, nil
 }
 
@@ -100,7 +102,39 @@ func runFacetsScenario(ctx context.Context, store *storage.Storage, name, query 
 		Query: query, Iterations: iterations, WarmupDiscarded: warmup,
 		P50:          msFloat(percentile(durations, 0.50)),
 		P95:          msFloat(percentile(durations, 0.95)),
+		P99:          msFloat(percentile(durations, 0.99)),
 		ComputedOver: computedOver, Sampled: sampled,
+	}, nil
+}
+
+// runScanScenario measures ScanRows over up to maxRows documents (the storage
+// backbone of the 300k-row log_patterns scan).
+func runScanScenario(ctx context.Context, store *storage.Storage, name, query string, days, iterations, warmup, maxRows int) (scenarioResult, error) {
+	start, end := corpusRange(days)
+	durations := make([]time.Duration, 0, iterations)
+	var scanned int
+	var truncated bool
+	for i := 0; i < iterations+warmup; i++ {
+		t0 := time.Now()
+		res, err := store.ScanRows(ctx, storage.SearchOptions{
+			Query: query, StartDate: start, EndDate: end, SortBy: "timestamp", SortOrder: "desc",
+		}, maxRows, func(map[string]interface{}) {})
+		if err != nil {
+			return scenarioResult{}, fmt.Errorf("%s: ScanRows: %w", name, err)
+		}
+		if i >= warmup {
+			durations = append(durations, time.Since(t0))
+		}
+		scanned = res.Rows
+		truncated = res.Truncated
+	}
+	return scenarioResult{
+		Name: name, Unit: "ms", Direction: directionLowerBetter,
+		Query: query, Iterations: iterations, WarmupDiscarded: warmup,
+		P50:          msFloat(percentile(durations, 0.50)),
+		P95:          msFloat(percentile(durations, 0.95)),
+		P99:          msFloat(percentile(durations, 0.99)),
+		ComputedOver: scanned, Sampled: truncated,
 	}, nil
 }
 

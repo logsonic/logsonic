@@ -7,7 +7,6 @@ import (
 	"sync"
 	"time"
 
-	"github.com/araddon/dateparse"
 	"github.com/blevesearch/bleve/v2"
 	"github.com/blevesearch/bleve/v2/search/query"
 )
@@ -39,6 +38,9 @@ import (
 // Complex queries can combine these features:
 //   - "+level:ERROR +(service:api OR service:auth) -message:timeout"
 func (s *Storage) Search(queryStr string, startDate, endDate *time.Time, sources []string) ([]map[string]interface{}, time.Duration, error) {
+	if s.isClosed() {
+		return nil, 0, ErrStorageClosed
+	}
 	now := time.Now()
 
 	// If no start date provided, use 1 year ago
@@ -142,35 +144,50 @@ func (s *Storage) Search(queryStr string, startDate, endDate *time.Time, sources
 				searchRequest.Size = 1_000_000 // Limit per index to prevent memory explosion
 				searchRequest.Fields = []string{"*"}
 
-				// Open index safely
-				index, err := s.getOrCreateIndex(date)
-				if err != nil {
+				// Open index safely and hold read lease during search.
+				if _, err := s.getOrCreateIndex(date); err != nil {
 					resultChan <- indexResult{err: fmt.Errorf("failed to get index for date %s: %w", date, err)}
 					return
 				}
-
-				searchResult, err := index.Search(searchRequest)
+				searchResult, closedShard, err := func() (*bleve.SearchResult, bool, error) {
+					s.mu.RLock()
+					defer s.mu.RUnlock()
+					if s.closed {
+						return nil, false, ErrStorageClosed
+					}
+					index, ok := s.indices[date]
+					if !ok {
+						return nil, true, nil
+					}
+					res, searchErr := index.Search(searchRequest)
+					return res, false, searchErr
+				}()
 				if err != nil {
 					resultChan <- indexResult{err: fmt.Errorf("search failed for date %s: %w", date, err)}
+					return
+				}
+				if closedShard {
+					resultChan <- indexResult{}
 					return
 				}
 
 				// Convert search results to log entries
 				logs := make([]map[string]interface{}, 0, len(searchResult.Hits))
 				for _, hit := range searchResult.Hits {
-					logEntry := make(map[string]interface{})
+					logEntry := make(map[string]interface{}, len(hit.Fields)+1)
 					logEntry["_id"] = hit.ID
 					var logTimestamp time.Time
 
 					for field, value := range hit.Fields {
 						if field == "timestamp" {
-							parsedTime, err := dateparse.ParseAny(value.(string))
-							if err != nil {
-								logEntry[field] = value
-							} else {
-								logTimestamp = parsedTime
-								logEntry[field] = parsedTime
+							if tsStr, ok := value.(string); ok {
+								if parsedTime, ok := parseHitTimestamp(tsStr); ok {
+									logTimestamp = parsedTime
+									logEntry[field] = parsedTime
+									continue
+								}
 							}
+							logEntry[field] = value
 						} else if strValue, ok := value.(string); ok {
 							logEntry[field] = strValue
 						} else if value != nil {

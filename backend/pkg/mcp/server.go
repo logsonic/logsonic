@@ -39,7 +39,14 @@ func newClient(baseURL string) *client {
 func newClientWithBaseURLProvider(provider baseURLProvider) *client {
 	return &client{
 		baseURL: provider,
-		http:    &http.Client{Timeout: 30 * time.Second},
+		http: &http.Client{
+			Timeout: 30 * time.Second,
+			Transport: &http.Transport{
+				MaxIdleConns:        64,
+				MaxIdleConnsPerHost: 64,
+				IdleConnTimeout:     90 * time.Second,
+			},
+		},
 	}
 }
 
@@ -56,6 +63,10 @@ func (c *client) serverBaseURL() string {
 
 func (c *client) get(path string, params url.Values) (json.RawMessage, error) {
 	return c.do(http.MethodGet, path, params, nil)
+}
+
+func (c *client) getContext(ctx context.Context, path string, params url.Values) (json.RawMessage, error) {
+	return c.doContext(ctx, http.MethodGet, path, params, nil)
 }
 
 func (c *client) post(path string, payload any) (json.RawMessage, error) {
@@ -147,8 +158,8 @@ func buildWithBaseURLProvider(provider baseURLProvider) *server.MCPServer {
 	s.AddTool(mcp.NewTool("ping",
 		mcp.WithDescription("Check whether the LogSonic server is reachable. "+
 			"Returns server version info on success. Always call this first in a fresh session."),
-	), func(_ context.Context, _ mcp.CallToolRequest) (*mcp.CallToolResult, error) {
-		data, err := c.get("/ping", nil)
+	), func(ctx context.Context, _ mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+		data, err := c.getContext(ctx, "/ping", nil)
 		if err != nil {
 			return resultErr(err), nil
 		}
@@ -163,7 +174,7 @@ func buildWithBaseURLProvider(provider baseURLProvider) *server.MCPServer {
 		mcp.WithBoolean("refresh",
 			mcp.Description("Force recompute (default true). Set false to use the server's cached snapshot."),
 		),
-	), func(_ context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+	), func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 		refresh := req.GetBool("refresh", true)
 		p := url.Values{}
 		if refresh {
@@ -171,7 +182,7 @@ func buildWithBaseURLProvider(provider baseURLProvider) *server.MCPServer {
 		} else {
 			p.Set("refresh", "false")
 		}
-		data, err := c.get("/info", p)
+		data, err := c.getContext(ctx, "/info", p)
 		if err != nil {
 			return resultErr(err), nil
 		}
@@ -199,33 +210,56 @@ BLEVE QUERY SYNTAX: bare term matches _raw; field:value for field scope; +requir
 SOURCE FILTER: comma-separated source names from log_info.source_names — faster than _src: in query.
 
 RESPONSE: JSON with logs[], count, total_count, available_columns, log_distribution, time_taken.`),
-		mcp.WithNumber("limit", mcp.Description("Max logs returned (default 1000, max 10000)")),
+		mcp.WithNumber("limit", mcp.Description("Max logs returned (default 1000, max 1000)")),
 		mcp.WithNumber("offset", mcp.Description("Rows to skip for pagination")),
-		mcp.WithString("sort_by", mcp.Description("Field to sort by (default: _timestamp)")),
+		mcp.WithString("sort_by", mcp.Description("Field to sort by (default: timestamp)")),
 		mcp.WithString("sort_order", mcp.Description("asc or desc (default: desc — newest first)")),
 		mcp.WithString("start_date", mcp.Description("Inclusive start of time window, RFC3339")),
 		mcp.WithString("end_date", mcp.Description("Inclusive end of time window, RFC3339")),
 		mcp.WithString("query", mcp.Description("Bleve query string")),
 		mcp.WithString("source", mcp.Description("Comma-separated source filter, e.g. 'nginx,api-server'")),
-	), func(_ context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+	), func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 		p := url.Values{}
-		if v := req.GetInt("limit", 0); v > 0 {
-			p.Set("limit", fmt.Sprint(v))
+		limit, hasLimit, err := optionalIntRange(req, "limit", 1, 1000)
+		if err != nil {
+			return resultErr(err), nil
 		}
-		if v := req.GetInt("offset", -1); v >= 0 {
-			p.Set("offset", fmt.Sprint(v))
+		if hasLimit {
+			p.Set("limit", fmt.Sprint(limit))
 		}
-		if v := req.GetString("sort_by", ""); v != "" {
+		offset, hasOffset, err := optionalIntRange(req, "offset", 0, 1_000_000_000)
+		if err != nil {
+			return resultErr(err), nil
+		}
+		if hasOffset {
+			p.Set("offset", fmt.Sprint(offset))
+		}
+		if v := strings.TrimSpace(req.GetString("sort_by", "")); v != "" {
+			if v == "_timestamp" {
+				v = "timestamp"
+			}
 			p.Set("sort_by", v)
 		}
-		if v := req.GetString("sort_order", ""); v != "" {
-			p.Set("sort_order", v)
+		if v := strings.TrimSpace(req.GetString("sort_order", "")); v != "" {
+			lower := strings.ToLower(v)
+			if lower != "asc" && lower != "desc" {
+				return resultErr(fmt.Errorf("sort_order must be 'asc' or 'desc'")), nil
+			}
+			p.Set("sort_order", lower)
 		}
-		if v := req.GetString("start_date", ""); v != "" {
-			p.Set("start_date", v)
+		startDate, err := optionalDateArg(req, "start_date")
+		if err != nil {
+			return resultErr(err), nil
 		}
-		if v := req.GetString("end_date", ""); v != "" {
-			p.Set("end_date", v)
+		if startDate != "" {
+			p.Set("start_date", startDate)
+		}
+		endDate, err := optionalDateArg(req, "end_date")
+		if err != nil {
+			return resultErr(err), nil
+		}
+		if endDate != "" {
+			p.Set("end_date", endDate)
 		}
 		if v := req.GetString("query", ""); v != "" {
 			p.Set("query", v)
@@ -233,7 +267,7 @@ RESPONSE: JSON with logs[], count, total_count, available_columns, log_distribut
 		if v := req.GetString("source", ""); v != "" {
 			p.Set("_src", v)
 		}
-		data, err := c.get("/logs", p)
+		data, err := c.getContext(ctx, "/logs", p)
 		if err != nil {
 			return resultErr(err), nil
 		}
@@ -244,8 +278,8 @@ RESPONSE: JSON with logs[], count, total_count, available_columns, log_distribut
 	s.AddTool(mcp.NewTool("list_grok_patterns",
 		mcp.WithDescription("List the Grok patterns LogSonic uses to parse incoming logs. "+
 			"Returns patterns[] with name, pattern, description, priority, custom_patterns."),
-	), func(_ context.Context, _ mcp.CallToolRequest) (*mcp.CallToolResult, error) {
-		data, err := c.get("/grok", nil)
+	), func(ctx context.Context, _ mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+		data, err := c.getContext(ctx, "/grok", nil)
 		if err != nil {
 			return resultErr(err), nil
 		}
@@ -264,23 +298,36 @@ RESPONSE: JSON with logs[], count, total_count, available_columns, log_distribut
 		mcp.WithString("custom_patterns",
 			mcp.Description("JSON object of named sub-patterns, e.g. {\"MYAPP_LEVEL\":\"(?:DEBUG|INFO|WARN|ERROR)\"}"),
 		),
-	), func(_ context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
-		logsRaw := req.GetString("logs", "[]")
+	), func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 		var logs []string
-		if err := json.Unmarshal([]byte(logsRaw), &logs); err != nil {
-			return resultErr(fmt.Errorf("'logs' must be a JSON array of strings: %w", err)), nil
+		switch raw := req.GetArguments()["logs"].(type) {
+		case []any:
+			for _, item := range raw {
+				str, ok := item.(string)
+				if !ok {
+					return resultErr(fmt.Errorf("'logs' must contain only strings")), nil
+				}
+				logs = append(logs, str)
+			}
+		case string:
+			if err := json.Unmarshal([]byte(raw), &logs); err != nil {
+				return resultErr(fmt.Errorf("'logs' must be a JSON array of strings: %w", err)), nil
+			}
+		default:
+			return resultErr(fmt.Errorf("'logs' is required and must be a JSON array of strings")), nil
 		}
 		payload := map[string]any{"logs": logs}
 		if v := req.GetString("grok_pattern", ""); v != "" {
 			payload["grok_pattern"] = v
 		}
-		if v := req.GetString("custom_patterns", ""); v != "" {
-			var cp map[string]string
-			if err := json.Unmarshal([]byte(v), &cp); err == nil {
-				payload["custom_patterns"] = cp
-			}
+		custom, err := stringMap(req, "custom_patterns")
+		if err != nil {
+			return resultErr(err), nil
 		}
-		data, err := c.post("/parse", payload)
+		if len(custom) > 0 {
+			payload["custom_patterns"] = custom
+		}
+		data, err := c.postContext(ctx, "/parse", payload)
 		if err != nil {
 			return resultErr(err), nil
 		}
@@ -317,7 +364,7 @@ RESPONSE: JSON with logs[], count, total_count, available_columns, log_distribut
 		mcp.WithString("source", mcp.Description("Comma-separated source filter")),
 		mcp.WithString("start_date", mcp.Description("Inclusive start of time window, RFC3339")),
 		mcp.WithString("end_date", mcp.Description("Inclusive end of time window, RFC3339")),
-	), func(_ context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+	), func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 		p := url.Values{}
 		p.Set("limit", "1") // suppress row payload; distribution is computed independently
 		if v := req.GetString("query", ""); v != "" {
@@ -326,13 +373,21 @@ RESPONSE: JSON with logs[], count, total_count, available_columns, log_distribut
 		if v := req.GetString("source", ""); v != "" {
 			p.Set("_src", v)
 		}
-		if v := req.GetString("start_date", ""); v != "" {
-			p.Set("start_date", v)
+		startDate, err := optionalDateArg(req, "start_date")
+		if err != nil {
+			return resultErr(err), nil
 		}
-		if v := req.GetString("end_date", ""); v != "" {
-			p.Set("end_date", v)
+		if startDate != "" {
+			p.Set("start_date", startDate)
 		}
-		data, err := c.get("/logs", p)
+		endDate, err := optionalDateArg(req, "end_date")
+		if err != nil {
+			return resultErr(err), nil
+		}
+		if endDate != "" {
+			p.Set("end_date", endDate)
+		}
+		data, err := c.getContext(ctx, "/logs", p)
 		if err != nil {
 			return resultErr(err), nil
 		}
@@ -355,8 +410,8 @@ RESPONSE: JSON with logs[], count, total_count, available_columns, log_distribut
 	s.AddTool(mcp.NewTool("list_workspaces",
 		mcp.WithDescription("List saved LogSonic investigation workspaces. "+
 			"Use this when the user wants to reopen or reuse a named troubleshooting view."),
-	), func(_ context.Context, _ mcp.CallToolRequest) (*mcp.CallToolResult, error) {
-		data, err := c.get("/workspaces", nil)
+	), func(ctx context.Context, _ mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+		data, err := c.getContext(ctx, "/workspaces", nil)
 		if err != nil {
 			return resultErr(err), nil
 		}
@@ -367,12 +422,12 @@ RESPONSE: JSON with logs[], count, total_count, available_columns, log_distribut
 	s.AddTool(mcp.NewTool("open_workspace",
 		mcp.WithDescription("Return one saved investigation workspace by id, including the UI URL that opens its query/time range."),
 		mcp.WithString("id", mcp.Description("Workspace id from list_workspaces"), mcp.Required()),
-	), func(_ context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+	), func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 		id := strings.TrimSpace(req.GetString("id", ""))
 		if id == "" {
 			return resultErr(fmt.Errorf("id is required")), nil
 		}
-		data, err := c.get("/workspaces/"+url.PathEscape(id), nil)
+		data, err := c.getContext(ctx, "/workspaces/"+url.PathEscape(id), nil)
 		if err != nil {
 			return resultErr(err), nil
 		}
@@ -391,7 +446,7 @@ RESPONSE: JSON with logs[], count, total_count, available_columns, log_distribut
 		mcp.WithString("start_date", mcp.Description("Absolute start time, RFC3339")),
 		mcp.WithString("end_date", mcp.Description("Absolute end time, RFC3339")),
 		mcp.WithString("columns", mcp.Description("Comma-separated columns to restore")),
-	), func(_ context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+	), func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 		name := strings.TrimSpace(req.GetString("name", ""))
 		if name == "" {
 			return resultErr(fmt.Errorf("name is required")), nil
@@ -423,7 +478,7 @@ RESPONSE: JSON with logs[], count, total_count, available_columns, log_distribut
 			"columns":       splitCSV(req.GetString("columns", "")),
 			"visualization": map[string]any{"type": "logs", "bucket": "auto"},
 		}
-		data, err := c.post("/workspaces", payload)
+		data, err := c.postContext(ctx, "/workspaces", payload)
 		if err != nil {
 			return resultErr(err), nil
 		}
@@ -434,12 +489,12 @@ RESPONSE: JSON with logs[], count, total_count, available_columns, log_distribut
 	s.AddTool(mcp.NewTool("workspace_url",
 		mcp.WithDescription("Build a UI URL for a saved workspace id. The URL restores query and time range."),
 		mcp.WithString("id", mcp.Description("Workspace id from list_workspaces"), mcp.Required()),
-	), func(_ context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+	), func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 		id := strings.TrimSpace(req.GetString("id", ""))
 		if id == "" {
 			return resultErr(fmt.Errorf("id is required")), nil
 		}
-		data, err := c.get("/workspaces/"+url.PathEscape(id), nil)
+		data, err := c.getContext(ctx, "/workspaces/"+url.PathEscape(id), nil)
 		if err != nil {
 			return resultErr(err), nil
 		}

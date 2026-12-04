@@ -135,6 +135,9 @@ func (s *Storage) SearchPage(ctx context.Context, options SearchOptions) (Search
 	// the final facet query.
 	s.mu.RLock()
 	defer s.mu.RUnlock()
+	if s.closed {
+		return result, ErrStorageClosed
+	}
 
 	indexes := make([]bleve.Index, 0, len(selectedDates))
 	timestampsIndexed := true
@@ -446,8 +449,8 @@ func boundaryTimestamp(ctx context.Context, alias bleve.Index, searchQuery query
 	if !ok {
 		return time.Time{}, false, nil
 	}
-	parsed, err := dateparse.ParseAny(value)
-	if err != nil {
+	parsed, ok := parseHitTimestamp(value)
+	if !ok {
 		return time.Time{}, false, nil
 	}
 	return parsed, true, nil
@@ -484,8 +487,8 @@ func scanLegacyMetadata(
 			if !ok {
 				continue
 			}
-			timestamp, parseErr := dateparse.ParseAny(value)
-			if parseErr != nil || timestamp.Before(start) {
+			timestamp, ok := parseHitTimestamp(value)
+			if !ok || timestamp.Before(start) {
 				continue
 			}
 			if timestamp.After(end) {
@@ -599,8 +602,22 @@ func timestampSort(order string) blevesearch.SortOrder {
 	}
 }
 
+// parseHitTimestamp parses a stored Bleve datetime string using the zero-alloc
+// RFC3339Nano fast path (the format Bleve always writes for DateTimeField),
+// falling back to dateparse.ParseAny only for non-RFC3339 legacy values.
+func parseHitTimestamp(valueString string) (time.Time, bool) {
+	if parsed, err := time.Parse(time.RFC3339Nano, valueString); err == nil {
+		return parsed, true
+	}
+	parsed, err := dateparse.ParseAny(valueString)
+	if err != nil {
+		return time.Time{}, false
+	}
+	return parsed, true
+}
+
 func pageHitToLog(id string, fields map[string]interface{}) (map[string]interface{}, time.Time, bool) {
-	entry := make(map[string]interface{}, len(fields))
+	entry := make(map[string]interface{}, len(fields)+1)
 	entry["_id"] = id
 	var timestamp time.Time
 	for field, value := range fields {
@@ -612,8 +629,8 @@ func pageHitToLog(id string, fields map[string]interface{}) (map[string]interfac
 			if !ok {
 				return nil, time.Time{}, false
 			}
-			parsed, err := dateparse.ParseAny(valueString)
-			if err != nil {
+			parsed, ok := parseHitTimestamp(valueString)
+			if !ok {
 				return nil, time.Time{}, false
 			}
 			timestamp = parsed
@@ -625,6 +642,32 @@ func pageHitToLog(id string, fields map[string]interface{}) (map[string]interfac
 		}
 	}
 	return entry, timestamp, !timestamp.IsZero()
+}
+
+// scanHitToLog converts a Bleve DocumentMatch's freshly-allocated Fields map
+// in place for transient ScanRows callbacks (Facets, log_patterns), avoiding a
+// second map allocation and hash-table copy on every scanned row.
+func scanHitToLog(id string, fields map[string]interface{}) (map[string]interface{}, time.Time, bool) {
+	if fields == nil {
+		return nil, time.Time{}, false
+	}
+	rawTS, ok := fields["timestamp"].(string)
+	if !ok {
+		return nil, time.Time{}, false
+	}
+	timestamp, ok := parseHitTimestamp(rawTS)
+	if !ok || timestamp.IsZero() {
+		return nil, time.Time{}, false
+	}
+	delete(fields, "_seq")
+	for k, v := range fields {
+		if v == nil {
+			delete(fields, k)
+		}
+	}
+	fields["timestamp"] = timestamp
+	fields["_id"] = id
+	return fields, timestamp, true
 }
 
 func buildTimeFacet(start, end time.Time) ([]SearchDistributionBucket, *bleve.FacetRequest) {
