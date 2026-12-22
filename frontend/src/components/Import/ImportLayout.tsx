@@ -1,12 +1,8 @@
 import { ArrowLeft } from 'lucide-react';
 import { FC, ReactNode } from 'react';
 
+import { RAIL_W, brandCellWidth } from '@/lib/layout-constants';
 import { isNativeShell } from '@/lib/native';
-
-// Traffic lights are inset over the top-left corner in the native shell
-// (macos-b1); the breadcrumb starts past the zone Home.tsx reserves for
-// them (TRAFFIC_LIGHT_ZONE_W there) plus the same 8px safety margin.
-const NATIVE_LEFT_INSET = 78 + 8;
 
 interface ImportLayoutProps {
   fileCount: number;
@@ -22,9 +18,9 @@ interface ImportLayoutProps {
 }
 
 /**
- * Full-viewport shell for the import surface: the same topbar chrome the
- * Home and Settings pages use (breadcrumb, token colors, native drag
- * region) over a body that fills the rest of the window.
+ * Page shell for the import surface: breadcrumb topbar (right of the
+ * persistent brand cell drawn by AppShell), a body that fills the rest of
+ * the window, and a footbar -- all offset past the persistent nav rail.
  */
 export const ImportLayout: FC<ImportLayoutProps> = ({
   fileCount,
@@ -35,13 +31,15 @@ export const ImportLayout: FC<ImportLayoutProps> = ({
   children,
 }) => {
   const native = isNativeShell();
+  const brandW = brandCellWidth();
   return (
     <div className="ls-imp-page">
       <div
         className="ls-native-chrome flex items-center justify-between flex-shrink-0"
         style={{
           height: 'var(--ls-topbar-h)',
-          padding: `0 14px 0 ${native ? NATIVE_LEFT_INSET : 14}px`,
+          marginLeft: brandW,
+          padding: '0 14px',
           background: 'var(--ls-panel)',
           borderBottom: '1px solid var(--ls-border)',
         }}
@@ -77,8 +75,14 @@ export const ImportLayout: FC<ImportLayoutProps> = ({
           </button>
         </div>
       </div>
-      <div className="ls-imp-body">{children}</div>
-      {actions && <div className="ls-imp-footbar">{actions}</div>}
+      <div className="ls-imp-body" style={{ marginLeft: RAIL_W }}>
+        {children}
+      </div>
+      {actions && (
+        <div className="ls-imp-footbar" style={{ marginLeft: RAIL_W }}>
+          {actions}
+        </div>
+      )}
     </div>
   );
 };

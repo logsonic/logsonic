@@ -105,7 +105,7 @@ Removing the app does not delete indexed data. To purge it, run `brew uninstall 
 
 ### Prerequisites
 
-- Go 1.26.11 or later
+- Go 1.26.12 or later
 - Node.js 20 or later
 - npm
 
@@ -146,5 +146,7 @@ Run:
 docker buildx build -t logsonic .
 docker run -p 8080:8080 -v /path/to/logs:/data logsonic
 ```
+
+The Dockerfile builds multi-architecture images (`linux/amd64` and `linux/arm64`) using native cross-compilation, runs the binary as a non-root `logsonic` user (`UID 100` / `GID 101`) with write access to `/data`, disables automatic port shifting (`LOGSONIC_AUTO_PORT=0`) so port `8080` stays predictable for container port publishing, and defines a `HEALTHCHECK` against `/api/v1/info`. When bind-mounting a host directory to `/data`, ensure the directory is writable by UID `100` (or use a named volume such as `-v logsonic-data:/data`).
 
 The image sets `HOST=0.0.0.0` so the server accepts connections from outside the container. LogSonic's [Host-header allow-list](configuration.md#security-model) is skipped by default on any non-loopback bind, including this one, so the container works unchanged: a request with `Host: localhost:8080` from the host machine (or whatever hostname you access the mapped port through) is accepted. Pass `-allowed-hosts` in the container's command if you want that check enforced.

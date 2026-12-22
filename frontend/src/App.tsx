@@ -1,14 +1,16 @@
-import { lazy, Suspense, useEffect } from 'react';
+import { lazy, useEffect } from 'react';
 import { HashRouter, Routes, Route, Navigate } from 'react-router-dom';
 
 import { initializeApplication } from './lib/initialize';
+import Home from './pages/Home.tsx';
 
 import { AgentBridge } from '@/components/AgentBridge';
+import { AppShell } from '@/components/Shell/AppShell';
 import { Toaster } from '@/components/ui/toaster';
 import { useThemeStore } from '@/stores/useThemeStore';
 
-// Lazy load page components for code-splitting
-const Home = lazy(() => import('./pages/Home.tsx'));
+// Lazy load secondary page components for code-splitting (Home stays eager
+// so the landing workspace mounts synchronously alongside AppShell's rail).
 const Import = lazy(() => import('./pages/Import.tsx'));
 const CustomPatterns = lazy(() => import('./pages/settings/CustomPatterns.tsx'));
 const SettingsAbout = lazy(() => import('./pages/settings/About.tsx'));
@@ -17,16 +19,6 @@ const AgentSettings = lazy(() => import('./pages/settings/AgentSettings.tsx'));
 const StorageSettings = lazy(() => import('./pages/settings/Storage.tsx'));
 const WatchesSettings = lazy(() => import('./pages/settings/Watches.tsx'));
 const NotFound = lazy(() => import('./pages/NotFound.tsx'));
-
-// Loading component for Suspense fallback
-const LoadingScreen = () => (
-  <div className="flex items-center justify-center h-screen">
-    <div className="text-center">
-      <div className="animate-spin mb-4 h-10 w-10 border-t-2 border-b-2 border-primary rounded-full mx-auto"></div>
-      <p className="text-lg">Loading...</p>
-    </div>
-  </div>
-);
 
 const App = () => {
   // Hydrate theme on mount (sets data-theme + .dark)
@@ -47,8 +39,11 @@ const App = () => {
     <>
       <HashRouter>
         <AgentBridge />
-        <Suspense fallback={<LoadingScreen />}>
-          <Routes>
+        {/* AppShell draws the persistent brand cell + nav rail on every page
+            and hosts the lazy-page Suspense fallback, so chrome never flashes
+            during navigation or code-split loads. */}
+        <Routes>
+          <Route element={<AppShell />}>
             <Route path="/" element={<Home />}>
               <Route index element={null} />
               <Route path="agent" element={null} />
@@ -63,8 +58,8 @@ const App = () => {
             <Route path="/settings/watches" element={<WatchesSettings />} />
             {/* ADD ALL CUSTOM ROUTES ABOVE THE CATCH-ALL "*" ROUTE */}
             <Route path="*" element={<NotFound />} />
-          </Routes>
-        </Suspense>
+          </Route>
+        </Routes>
       </HashRouter>
       <Toaster />
     </>

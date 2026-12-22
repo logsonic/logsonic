@@ -8,14 +8,14 @@
 
 /* Improve the appearance of the table */
 .rdt_TableHeader {
-  background-color: white;
+  background-color: var(--ls-panel);
   position: sticky;
   top: 0;
   z-index: 1;
 }
 
 .rdt_TableRow:hover {
-  background-color: #f1f5f9 !important; /* slate-50 equivalent */
+  background-color: var(--ls-bg-2) !important;
 }
 
 /* Make the table fill the container */
@@ -59,8 +59,8 @@
 
 /* Style for expandable rows */
 .rdt_ExpanderRow {
-  background-color: #f8fafc !important; /* slate-50 equivalent */
-  border-bottom: 1px solid #e2e8f0;
+  background-color: var(--ls-bg-2) !important;
+  border-bottom: 1px solid var(--ls-border);
 }
 
 /* Style for the expanded content */
@@ -70,7 +70,7 @@
 
 /* Hover effect for copy buttons */
 .hover\:bg-slate-100:hover {
-  background-color: #f1f5f9;
+  background-color: var(--ls-bg-2);
 }
 
 /* Transition for copy icon */
@@ -89,7 +89,7 @@
 }
 
 .rdt_ExpanderButton:hover {
-  background-color: #f1f5f9 !important;
+  background-color: var(--ls-bg-2) !important;
 }
 
 /* Style for checkbox */
@@ -99,7 +99,7 @@
   height: 16px !important;
   cursor: pointer !important;
   border-radius: 3px !important;
-  border: 1px solid #cbd5e1 !important;
+  border: 1px solid var(--ls-border-strong) !important;
 }
 
 /* Fix checkbox alignment */
@@ -159,5 +159,5 @@
 /* Style for selected row indicator */
 .fixed.bottom-4.right-4 {
   box-shadow: 0 4px 6px -1px rgba(0, 0, 0, 0.1), 0 2px 4px -1px rgba(0, 0, 0, 0.06);
-  border: 1px solid #e2e8f0;
-} 
+  border: 1px solid var(--ls-border);
+}

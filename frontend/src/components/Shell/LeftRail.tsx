@@ -1,53 +1,28 @@
-import {
-  Database,
-  Eye,
-  Filter,
-  List,
-  ListFilter,
-  Settings,
-  Sparkles,
-  Upload,
-  Zap,
-} from 'lucide-react';
+import { Database, Eye, Filter, List, ListFilter, Settings, Sparkles, Upload } from 'lucide-react';
 import { ReactNode } from 'react';
 import { useLocation, useNavigate } from 'react-router-dom';
 
+import type { SidebarTabId } from '@/components/Home/SidebarPanel';
+
 import { cn } from '@/lib/utils';
 import { useAgentStore } from '@/stores/useAgentStore';
+import { useSidebarStore } from '@/stores/useSidebarStore';
 
 type RailEntry = {
   id: string;
   icon: ReactNode;
   label: string;
-  path?: string;
   onClick?: () => void;
   active?: boolean;
 };
 
-interface LeftRailProps {
-  /** Optional secondary state (e.g. filter panel open) shown as active when route matches */
-  filterOpen?: boolean;
-  fieldsOpen?: boolean;
-  sourcesOpen?: boolean;
-  coloringOpen?: boolean;
-  onToggleFilter?: () => void;
-  onToggleFields?: () => void;
-  onToggleSources?: () => void;
-  onToggleColoring?: () => void;
-  onToggleTweaks?: () => void;
-}
-
-export const LeftRail = ({
-  filterOpen,
-  fieldsOpen,
-  sourcesOpen,
-  coloringOpen,
-  onToggleFilter,
-  onToggleFields,
-  onToggleSources,
-  onToggleColoring,
-  onToggleTweaks,
-}: LeftRailProps) => {
+/**
+ * Persistent 56px navigation rail, rendered by AppShell on every page.
+ * Sidebar-panel state comes from useSidebarStore: Home mirrors what is
+ * visible into `current`, and requests made here land through `pending`
+ * (applied by Home's effect, also right after it mounts from another page).
+ */
+export const LeftRail = () => {
   const navigate = useNavigate();
   const location = useLocation();
   const path = location.pathname || '/';
@@ -56,6 +31,21 @@ export const LeftRail = ({
   const agentOpen = useAgentStore((state) => state.panelOpen);
   const toggleAgent = useAgentStore((state) => state.togglePanel);
   const isSettings = path.startsWith('/settings');
+  const current = useSidebarStore((state) => state.current);
+  const requestPanel = useSidebarStore((state) => state.request);
+
+  const panelActive = (panel: SidebarTabId) => isHome && current.panel === panel && current.open;
+
+  const onPanelClick = (panel: SidebarTabId) => {
+    if (!isHome) {
+      // From another page: land on Home with that panel open (same
+      // semantics as the Agent button below).
+      requestPanel(panel, true);
+      navigate('/');
+      return;
+    }
+    requestPanel(panel, !(current.panel === panel && current.open));
+  };
 
   const primary: RailEntry[] = [
     {
@@ -63,44 +53,44 @@ export const LeftRail = ({
       icon: <List size={18} strokeWidth={1.7} />,
       label: 'Logs',
       onClick: () => {
-        // Return to the plain log view: close any open side panel, then
-        // make sure we're on Home.
-        if (filterOpen) onToggleFilter?.();
-        else if (fieldsOpen) onToggleFields?.();
-        else if (sourcesOpen) onToggleSources?.();
-        else if (coloringOpen) onToggleColoring?.();
-        navigate('/');
+        // Return to the plain log view: from other pages just navigate;
+        // on Home close any open side panel first.
+        if (!isHome) {
+          navigate('/');
+          return;
+        }
+        if (current.open) requestPanel(current.panel, false);
       },
       // Only the "default" Home view — not when an overlay panel is open.
-      active: isHome && !filterOpen && !fieldsOpen && !sourcesOpen && !coloringOpen,
+      active: isHome && !current.open,
     },
     {
       id: 'filter',
       icon: <Filter size={18} strokeWidth={1.7} />,
       label: 'Filters',
-      onClick: () => onToggleFilter?.(),
-      active: !!filterOpen && isHome,
+      onClick: () => onPanelClick('filter'),
+      active: panelActive('filter'),
     },
     {
       id: 'fields',
       icon: <ListFilter size={18} strokeWidth={1.7} />,
       label: 'Fields',
-      onClick: () => onToggleFields?.(),
-      active: !!fieldsOpen && isHome,
+      onClick: () => onPanelClick('fields'),
+      active: panelActive('fields'),
     },
     {
       id: 'sources',
       icon: <Database size={18} strokeWidth={1.7} />,
       label: 'Sources',
-      onClick: () => onToggleSources?.(),
-      active: !!sourcesOpen && isHome,
+      onClick: () => onPanelClick('sources'),
+      active: panelActive('sources'),
     },
     {
       id: 'coloring',
       icon: <Eye size={18} strokeWidth={1.7} />,
       label: 'Row coloring',
-      onClick: () => onToggleColoring?.(),
-      active: !!coloringOpen,
+      onClick: () => onPanelClick('styling'),
+      active: panelActive('styling'),
     },
     {
       id: 'agent',
@@ -161,16 +151,6 @@ export const LeftRail = ({
         .map((entry) => (
           <RailButton key={entry.id} entry={entry} />
         ))}
-      {onToggleTweaks && (
-        <RailButton
-          entry={{
-            id: 'tweaks',
-            icon: <Zap size={18} strokeWidth={1.7} />,
-            label: 'Tweaks',
-            onClick: onToggleTweaks,
-          }}
-        />
-      )}
     </nav>
   );
 };
@@ -179,6 +159,7 @@ const RailButton = ({ entry }: { entry: RailEntry }) => (
   <button
     type="button"
     onClick={entry.onClick}
+    data-rail-id={entry.id}
     className={cn(
       'group relative grid place-items-center rounded-lg transition-colors',
       entry.active ? 'rail-btn-active' : 'rail-btn'

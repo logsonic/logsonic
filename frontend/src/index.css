@@ -303,6 +303,27 @@ html, body {
   font-weight: 500;
 }
 
+/* topbar "Back to home" button (replaces per-element JS hover handlers) */
+.ls-set-back {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 28px;
+  padding: 0 10px;
+  border-radius: 6px;
+  background: transparent;
+  border: 1px solid var(--ls-border);
+  color: var(--ls-text-2);
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: background 0.12s, color 0.12s;
+}
+.ls-set-back:hover {
+  background: var(--ls-bg-2);
+  color: var(--ls-text);
+}
+
 /* filter search box (design .search-input) */
 .ls-set-search {
   flex: 1;

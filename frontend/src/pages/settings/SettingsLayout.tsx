@@ -12,6 +12,7 @@ import { FC, ReactNode } from 'react';
 import { useLocation, useNavigate } from 'react-router-dom';
 
 import { ErrorBoundary } from '@/lib/error-boundary';
+import { RAIL_W, brandCellWidth } from '@/lib/layout-constants';
 
 type NavItem = {
   id: string;
@@ -73,6 +74,7 @@ interface SettingsLayoutProps {
 export const SettingsLayout: FC<SettingsLayoutProps> = ({ children }) => {
   const navigate = useNavigate();
   const location = useLocation();
+  const brandW = brandCellWidth();
 
   return (
     <ErrorBoundary fallback={<div>Error loading settings</div>}>
@@ -80,11 +82,12 @@ export const SettingsLayout: FC<SettingsLayoutProps> = ({ children }) => {
         className="min-h-screen"
         style={{ background: 'var(--ls-bg-1)', color: 'var(--ls-text)' }}
       >
-        {/* Top bar — mirrors the Import header */}
+        {/* Top bar — right of the persistent brand cell drawn by AppShell */}
         <div
-          className="flex items-center justify-between"
+          className="ls-native-chrome flex items-center justify-between"
           style={{
             height: 'var(--ls-topbar-h)',
+            marginLeft: brandW,
             padding: '0 14px',
             background: 'var(--ls-panel)',
             borderBottom: '1px solid var(--ls-border)',
@@ -99,27 +102,7 @@ export const SettingsLayout: FC<SettingsLayoutProps> = ({ children }) => {
           <button
             type="button"
             onClick={() => navigate('/')}
-            className="inline-flex items-center transition-colors"
-            style={{
-              gap: 6,
-              height: 28,
-              padding: '0 10px',
-              borderRadius: 6,
-              background: 'transparent',
-              border: '1px solid var(--ls-border)',
-              color: 'var(--ls-text-2)',
-              fontSize: 12,
-              fontWeight: 500,
-              cursor: 'pointer',
-            }}
-            onMouseEnter={(e) => {
-              e.currentTarget.style.background = 'var(--ls-bg-2)';
-              e.currentTarget.style.color = 'var(--ls-text)';
-            }}
-            onMouseLeave={(e) => {
-              e.currentTarget.style.background = 'transparent';
-              e.currentTarget.style.color = 'var(--ls-text-2)';
-            }}
+            className="ls-set-back"
             aria-label="Back to Home"
           >
             <ArrowLeft size={13} />
@@ -127,59 +110,62 @@ export const SettingsLayout: FC<SettingsLayoutProps> = ({ children }) => {
           </button>
         </div>
 
-        {/* Page body */}
-        <div className="w-full mx-auto" style={{ maxWidth: 1100, padding: '28px 24px 48px' }}>
-          {/* Page header */}
-          <div className="flex items-center" style={{ gap: 12, marginBottom: 24 }}>
-            <div
-              className="inline-flex items-center justify-center"
-              style={{
-                width: 36,
-                height: 36,
-                borderRadius: 8,
-                background: 'var(--ls-accent-soft)',
-                border: '1px solid var(--ls-accent-border)',
-              }}
-            >
-              <SettingsIcon size={18} style={{ color: 'var(--ls-accent)' }} />
-            </div>
-            <div>
-              <h1
+        {/* Page body — padded past the persistent nav rail; the inner
+            maxWidth wrapper keeps its centered layout inside that area */}
+        <div style={{ paddingLeft: RAIL_W }}>
+          <div className="w-full mx-auto" style={{ maxWidth: 1100, padding: '28px 24px 48px' }}>
+            {/* Page header */}
+            <div className="flex items-center" style={{ gap: 12, marginBottom: 24 }}>
+              <div
+                className="inline-flex items-center justify-center"
                 style={{
-                  fontSize: 20,
-                  fontWeight: 600,
-                  color: 'var(--ls-text)',
-                  letterSpacing: '-0.015em',
-                  lineHeight: 1.2,
+                  width: 36,
+                  height: 36,
+                  borderRadius: 8,
+                  background: 'var(--ls-accent-soft)',
+                  border: '1px solid var(--ls-accent-border)',
                 }}
               >
-                Settings
-              </h1>
-              <p style={{ fontSize: 12.5, color: 'var(--ls-text-3)', marginTop: 2 }}>
-                Manage your local LogSonic instance.
-              </p>
+                <SettingsIcon size={18} style={{ color: 'var(--ls-accent)' }} />
+              </div>
+              <div>
+                <h1
+                  style={{
+                    fontSize: 20,
+                    fontWeight: 600,
+                    color: 'var(--ls-text)',
+                    letterSpacing: '-0.015em',
+                    lineHeight: 1.2,
+                  }}
+                >
+                  Settings
+                </h1>
+                <p style={{ fontSize: 12.5, color: 'var(--ls-text-3)', marginTop: 2 }}>
+                  Manage your local LogSonic instance.
+                </p>
+              </div>
             </div>
-          </div>
 
-          {/* Two-pane grid: sticky nav + content */}
-          <div className="ls-set-grid">
-            <nav className="ls-set-nav">
-              {NAV.map((item) => {
-                const active = location.pathname === item.path;
-                return (
-                  <a
-                    key={item.id}
-                    className={active ? 'active' : ''}
-                    onClick={() => navigate(item.path)}
-                  >
-                    {item.icon}
-                    {item.label}
-                  </a>
-                );
-              })}
-            </nav>
+            {/* Two-pane grid: sticky nav + content */}
+            <div className="ls-set-grid">
+              <nav className="ls-set-nav">
+                {NAV.map((item) => {
+                  const active = location.pathname === item.path;
+                  return (
+                    <a
+                      key={item.id}
+                      className={active ? 'active' : ''}
+                      onClick={() => navigate(item.path)}
+                    >
+                      {item.icon}
+                      {item.label}
+                    </a>
+                  );
+                })}
+              </nav>
 
-            <div>{children}</div>
+              <div>{children}</div>
+            </div>
           </div>
         </div>
       </div>
