@@ -19,7 +19,7 @@ COPY frontend/ ./
 RUN npm run build
 
 # Stage 2: Build the backend (cross-compiles to the target arch, runs natively)
-FROM --platform=$BUILDPLATFORM golang:1.26.11-alpine AS backend-builder
+FROM --platform=$BUILDPLATFORM golang:1.26.12-alpine AS backend-builder
 ARG TARGETARCH
 WORKDIR /app/backend
 

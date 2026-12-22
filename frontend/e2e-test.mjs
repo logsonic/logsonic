@@ -108,6 +108,7 @@ async function browserTests(browser) {
 
       // Search input
       const searchInput = page.locator('input[placeholder*="search logs" i], input[placeholder*="try level" i], input[placeholder*="search" i], input[placeholder*="query" i], input[type="search"]').first();
+      await searchInput.waitFor({ state: 'visible', timeout: 5000 }).catch(() => null);
       const hasSearch = await searchInput.count() > 0;
       await assert(hasSearch, 'Search input is present');
     });
@@ -152,7 +153,7 @@ async function browserTests(browser) {
       await page.goto(`${BASE_URL}/#/`, { waitUntil: 'domcontentloaded', timeout: 10000 });
       await page.waitForTimeout(500);
       const url = page.url();
-      await assert(url.endsWith('/#/') || url.endsWith('/#'), 'Navigated back to home');
+      await assert(/#\/?($|\?)/.test(url), `Navigated back to home (url: ${url})`);
     });
 
     // ── Log search ─────────────────────────────────────────────────────────

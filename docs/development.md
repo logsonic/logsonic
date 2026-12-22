@@ -17,7 +17,7 @@ After that one-time build, backend-only iteration (`go run .`, `./scripts/dev.sh
 
 ## Backend
 
-Go 1.26.11 or later is required. For hot reload:
+Go 1.26.12 or later is required. For hot reload:
 
 ```bash
 go install github.com/air-verse/air@latest

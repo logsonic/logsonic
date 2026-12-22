@@ -2,14 +2,15 @@ import { lazy, useEffect } from 'react';
 import { HashRouter, Routes, Route, Navigate } from 'react-router-dom';
 
 import { initializeApplication } from './lib/initialize';
+import Home from './pages/Home.tsx';
 
 import { AgentBridge } from '@/components/AgentBridge';
 import { AppShell } from '@/components/Shell/AppShell';
 import { Toaster } from '@/components/ui/toaster';
 import { useThemeStore } from '@/stores/useThemeStore';
 
-// Lazy load page components for code-splitting
-const Home = lazy(() => import('./pages/Home.tsx'));
+// Lazy load secondary page components for code-splitting (Home stays eager
+// so the landing workspace mounts synchronously alongside AppShell's rail).
 const Import = lazy(() => import('./pages/Import.tsx'));
 const CustomPatterns = lazy(() => import('./pages/settings/CustomPatterns.tsx'));
 const SettingsAbout = lazy(() => import('./pages/settings/About.tsx'));
