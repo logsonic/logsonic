@@ -1,0 +1,18 @@
+{
+  "name": "logsonic-dev",
+  "private": true,
+  "version": "0.1.0",
+  "scripts": {
+    "dev": "node scripts/dev-all.mjs",
+    "dev:fe": "node scripts/dev-all.mjs --fe",
+    "dev:be": "node scripts/dev-all.mjs --be",
+    "dev:hot": "node scripts/dev-all.mjs --hot",
+    "dev:be:hot": "node scripts/dev-all.mjs --be --hot",
+    "build:embed": "npm run build --prefix frontend && node scripts/copy-dist.mjs",
+    "copy:dist": "node scripts/copy-dist.mjs",
+    "docker:build": "docker build -t logsonic:latest .",
+    "docker:run": "docker run -d --name logsonic -p 8080:8080 -v logsonic-data:/data logsonic:latest",
+    "docker:stop": "docker rm -f logsonic",
+    "docker:logs": "docker logs -f logsonic"
+  }
+}

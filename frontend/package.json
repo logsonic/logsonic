@@ -5,9 +5,10 @@
   "type": "module",
   "scripts": {
     "dev": "vite",
+    "dev:8081": "vite --port 8081 --strictPort",
     "build": "vite build",
     "build:dev": "vite build --mode development",
-    "build:copy": "cp -rf dist/ ../backend/pkg/static/dist/",
+    "build:copy": "node ../scripts/copy-dist.mjs",
     "analyze": "vite build --mode analyze",
     "analyze:imports": "node scripts/analyze-imports.js",
     "fix:imports": "node scripts/fix-imports.js",

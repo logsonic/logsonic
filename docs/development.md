@@ -49,6 +49,18 @@ PORT=8081 npm run dev
 
 Open `http://localhost:8081`. The frontend hot-reloads on change.
 
+## Cross-platform shortcut (macOS, Linux, Windows)
+
+From the repository root, `package.json` wraps both processes in a zero-dependency Node runner (`scripts/dev-all.mjs`) that works in Windows PowerShell without bash or `air`:
+
+```bash
+npm run dev          # frontend (:8081) + backend (:8080)
+npm run dev:hot      # frontend + backend with hot reload (uses air if installed, else built-in watcher)
+npm run build:embed  # build frontend and copy into backend/pkg/static/dist (cross-platform)
+```
+
+Override ports with `BACKEND_PORT` and `FRONTEND_PORT`.
+
 ## Tests
 
 Backend:
@@ -91,7 +103,7 @@ Pass `--headed` to open a visible browser window. For the agent dock and approva
 
 ## Continuous integration
 
-Three workflows, not one — `ci.yml` is the PR gate; `docs.yml` and `nightly.yml` run on their own triggers.
+Four workflows, not one — `ci.yml` is the PR gate; `docs.yml`, `docker.yml`, and `nightly.yml` run on their own triggers.
 
 ### `ci.yml` — on every PR and push to `main`
 
@@ -129,6 +141,10 @@ Run the same checks locally:
 bash .github/scripts/check-links.sh
 bash .github/scripts/check-dev-commands.sh
 ```
+
+### `docker.yml` — multi-arch container build and publish
+
+[`.github/workflows/docker.yml`](../.github/workflows/docker.yml) verifies the `linux/amd64` and `linux/arm64` Docker build on pull requests to `main` (without pushing) and publishes images to GitHub Container Registry (`ghcr.io/<owner>/logsonic`) on pushes to `main` (`edge`, `sha-<short>`) and `v*` tags (`latest`, `<version>`, `<major>.<minor>`). When `DOCKERHUB_USERNAME` and `DOCKERHUB_TOKEN` secrets are set, it mirrors the same tags to Docker Hub.
 
 ### `nightly.yml` — 03:00 UTC schedule + manual dispatch, never on a PR
 

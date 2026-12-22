@@ -27,7 +27,6 @@ vi.mock('@/components/Home/Sidebar/CollapsiblePanel', () => ({
   SIDEBAR_WIDTHS: { EXPANDED: 320, MIN: 240, MAX: 640 },
 }));
 vi.mock('@/components/Home/SidebarPanel', () => ({ SidebarPanel: () => ({ tabs: [] }) }));
-vi.mock('@/components/Shell/LeftRail', () => ({ LeftRail: () => <div>Navigation rail</div> }));
 vi.mock('@/components/Shell/StatusBar', () => ({ StatusBar: () => <div>Status bar</div> }));
 vi.mock('@/lib/native', () => ({ isNativeShell: () => false }));
 vi.mock('@/stores/useFacetStore', () => ({

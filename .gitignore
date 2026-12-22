@@ -9,4 +9,7 @@ backend/dist/
 backend/dist-dev/
 backend/LICENSE
 backend/README.md
+backend/tmp/
 .superpowers/
+*.exe
+**/*.exe
